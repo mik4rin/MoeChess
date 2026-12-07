@@ -1,0 +1,11 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/ronova_domain/materials/ronova_moon_corona.gdshader" id="1_sh"]
+[ext_resource type="Texture2D" path="res://assets/effects/textures/T_PerlinNoise_Tiled.png" id="2_noise"]
+
+[resource]
+shader = ExtResource("1_sh")
+shader_parameter/noise_tex = ExtResource("2_noise")
+shader_parameter/inner_color = Color(1.0, 0.16, 0.12, 1)
+shader_parameter/outer_color = Color(0.65, 0.02, 0.05, 1)
+shader_parameter/emission_strength = 2.0

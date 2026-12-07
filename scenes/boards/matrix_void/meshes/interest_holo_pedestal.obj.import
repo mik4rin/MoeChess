@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://3vllu7qhb82"
+path="res://.godot/imported/interest_holo_pedestal.obj-3e3fb67af7a903f66a4f19cde0f8afbb.mesh"
+
+[deps]
+
+files=["res://.godot/imported/interest_holo_pedestal.obj-3e3fb67af7a903f66a4f19cde0f8afbb.mesh"]
+
+source_file="res://scenes/boards/matrix_void/meshes/interest_holo_pedestal.obj"
+dest_files=["res://.godot/imported/interest_holo_pedestal.obj-3e3fb67af7a903f66a4f19cde0f8afbb.mesh", "res://.godot/imported/interest_holo_pedestal.obj-3e3fb67af7a903f66a4f19cde0f8afbb.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

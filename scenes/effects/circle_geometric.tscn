@@ -1,0 +1,9 @@
+[gd_scene format=3 uid="uid://buarcd5q8y241"]
+
+[ext_resource type="Script" uid="uid://dm26ug5ifaqfq" path="res://scripts/Effects/circle_geometric_effect.gd" id="1_script"]
+[ext_resource type="PackedScene" uid="uid://lyjdunfl0ff4" path="res://assets/effects/aura/circle_geometric.glb" id="2_glb"]
+
+[node name="CircleGeometricEffect" type="Node3D" unique_id=1840222903]
+script = ExtResource("1_script")
+
+[node name="CircleModel" parent="." unique_id=277088315 instance=ExtResource("2_glb")]

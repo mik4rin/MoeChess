@@ -1,0 +1,7 @@
+[gd_scene format=3 uid="uid://bvyg7g2l5s2xk"]
+
+[ext_resource type="Script" uid="uid://b5gr8i6hlf0i2" path="res://scripts/UI/UnitInspectCard.cs" id="1_inspect_script"]
+
+[node name="UnitInspectUI" type="CanvasLayer" unique_id=659270681]
+layer = 10
+script = ExtResource("1_inspect_script")

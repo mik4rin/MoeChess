@@ -1,0 +1,17 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_bleached_ruin_albedo.png" id="1_alb"]
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_bleached_ruin_normal.png" id="2_nrm"]
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_bleached_ruin_roughness.png" id="3_rgh"]
+
+[resource]
+albedo_color = Color(0.93, 0.90, 0.89, 1)
+albedo_texture = ExtResource("1_alb")
+roughness = 0.90
+roughness_texture = ExtResource("3_rgh")
+normal_enabled = true
+normal_scale = 0.95
+normal_texture = ExtResource("2_nrm")
+uv1_triplanar = true
+uv1_world_triplanar = true
+uv1_scale = Vector3(0.42, 0.42, 0.42)

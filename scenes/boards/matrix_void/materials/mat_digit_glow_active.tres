@@ -1,0 +1,9 @@
+[gd_resource type="ShaderMaterial" load_steps=2 format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/matrix_void/materials/matrix_digit_shape_glow.gdshader" id="1_sh"]
+
+[resource]
+shader = ExtResource("1_sh")
+shader_parameter/glow_color = Color(0.10, 0.96, 0.36, 1)
+shader_parameter/glow_strength = 0.42
+shader_parameter/shell_expand = 0.036

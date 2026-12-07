@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://dtmrc62h3gnft"
+path="res://.godot/imported/terrace_slab_beveled.obj-5db3dffa7697c32e0250cfb5a08b597f.mesh"
+
+[deps]
+
+files=["res://.godot/imported/terrace_slab_beveled.obj-5db3dffa7697c32e0250cfb5a08b597f.mesh"]
+
+source_file="res://scenes/boards/ronova_domain/meshes/terrace_slab_beveled.obj"
+dest_files=["res://.godot/imported/terrace_slab_beveled.obj-5db3dffa7697c32e0250cfb5a08b597f.mesh", "res://.godot/imported/terrace_slab_beveled.obj-5db3dffa7697c32e0250cfb5a08b597f.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

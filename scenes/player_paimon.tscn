@@ -1,0 +1,19 @@
+[gd_scene format=3 uid="uid://ira0db7pn5b1"]
+
+[ext_resource type="Script" uid="uid://wyehwfmjvvui" path="res://scripts/Players/player.gd" id="1_wnbrf"]
+[ext_resource type="PackedScene" uid="uid://cjbt5yq3pq1ex" path="res://assets/characters/player_paimon/player_paimon.glb" id="2_o7fwu"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_hu2r2"]
+
+[node name="Player" type="CharacterBody3D" unique_id=1948979711]
+script = ExtResource("1_wnbrf")
+model_scale = 0.65
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=330822911]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_hu2r2")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=1602851281]
+
+[node name="player_paimon" parent="VisualModel" unique_id=634717699 instance=ExtResource("2_o7fwu")]
+transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, 0, 0, 0)

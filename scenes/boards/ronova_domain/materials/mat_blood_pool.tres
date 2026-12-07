@@ -1,0 +1,11 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/ronova_domain/materials/ronova_blood_pool.gdshader" id="1_sh"]
+[ext_resource type="Texture2D" path="res://assets/effects/textures/wave_normal.png" id="2_nrm"]
+
+[resource]
+shader = ExtResource("1_sh")
+shader_parameter/normal_tex = ExtResource("2_nrm")
+shader_parameter/deep_blood = Color(0.18, 0.01, 0.015, 1)
+shader_parameter/bright_blood = Color(0.95, 0.08, 0.09, 1)
+shader_parameter/ripple_speed = 2.6

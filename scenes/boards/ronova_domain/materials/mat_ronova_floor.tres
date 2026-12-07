@@ -1,0 +1,28 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/ronova_domain/materials/ronova_floor.gdshader" id="1_sh"]
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_white_ground_albedo.png" id="2_alb"]
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_white_ground_normal.png" id="3_nrm"]
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_white_ground_roughness.png" id="4_rgh"]
+[ext_resource type="Texture2D" path="res://assets/effects/textures/T_PerlinNoise_Tiled.png" id="5_fnoise"]
+
+[resource]
+render_priority = 0
+shader = ExtResource("1_sh")
+shader_parameter/albedo_tex = ExtResource("2_alb")
+shader_parameter/normal_tex = ExtResource("3_nrm")
+shader_parameter/roughness_tex = ExtResource("4_rgh")
+shader_parameter/fissure_noise_tex = ExtResource("5_fnoise")
+shader_parameter/white_tint = Color(0.93, 0.91, 0.9, 1)
+shader_parameter/fissure_core_void = Color(0.02, 0.004, 0.008, 1)
+shader_parameter/fissure_wall_color = Color(0.18, 0.14, 0.16, 1)
+shader_parameter/fissure_lip_dust = Color(0.56, 0.5, 0.52, 1)
+shader_parameter/edge_char_color = Color(0.11, 0.035, 0.05, 1)
+shader_parameter/crack_crimson_deep = Color(0.62, 0.02, 0.04, 1)
+shader_parameter/crack_crimson_bright = Color(1, 0.12, 0.09, 1)
+shader_parameter/crack_crimson_hot = Color(1, 0.55, 0.34, 1)
+shader_parameter/uv_tiling = 6.0
+shader_parameter/normal_depth = 0.95
+shader_parameter/parallax_depth = 0.22
+shader_parameter/pulse_speed = 2.15
+shader_parameter/glow_intensity = 2.85

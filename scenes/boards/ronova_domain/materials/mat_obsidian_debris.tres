@@ -1,0 +1,18 @@
+[gd_resource type="StandardMaterial3D" format=3]
+
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_obsidian_debris_albedo.png" id="1_alb"]
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_obsidian_debris_normal.png" id="2_nrm"]
+[ext_resource type="Texture2D" path="res://scenes/boards/ronova_domain/textures/ronova_obsidian_debris_roughness.png" id="3_rgh"]
+
+[resource]
+albedo_color = Color(0.96, 0.93, 0.95, 1)
+albedo_texture = ExtResource("1_alb")
+metallic = 0.16
+roughness = 0.78
+roughness_texture = ExtResource("3_rgh")
+normal_enabled = true
+normal_scale = 1.15
+normal_texture = ExtResource("2_nrm")
+uv1_triplanar = true
+uv1_world_triplanar = true
+uv1_scale = Vector3(0.48, 0.48, 0.48)

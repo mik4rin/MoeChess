@@ -1,0 +1,21 @@
+[gd_scene format=3 uid="uid://bl87kou2cbmrv"]
+
+[ext_resource type="Script" uid="uid://dbedg7fqxl7fu" path="res://scripts/Units/Misaka/MisakaUnit.cs" id="1_kdlog"]
+[ext_resource type="PackedScene" uid="uid://cb274xv656oy" path="res://assets/characters/misaka_shift/misaka_shift.glb" id="2_misaka_shift_model"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_unit"]
+radius = 0.4
+height = 2.8
+
+[node name="MisakaShift" type="CharacterBody3D" unique_id=975579438]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1_kdlog")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1098523741]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_unit")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=1313225396]
+
+[node name="MisakaShiftModel" parent="VisualModel" unique_id=499481528 instance=ExtResource("2_misaka_shift_model")]

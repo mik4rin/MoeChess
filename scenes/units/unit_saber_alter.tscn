@@ -1,0 +1,21 @@
+[gd_scene format=3 uid="uid://b663bqm3jxevr"]
+
+[ext_resource type="Script" uid="uid://bi7ki7fyvn23w" path="res://scripts/Units/SaberAlter/SaberAlterUnit.cs" id="1_saber_script"]
+[ext_resource type="PackedScene" uid="uid://b8ggq1pu0npxu" path="res://assets/characters/saber_alter/saber_alter.glb" id="2_saber_model"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_unit"]
+radius = 0.4
+height = 3.0
+
+[node name="SaberAlter" type="CharacterBody3D" unique_id=1179322573]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1_saber_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=749809200]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_unit")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=1566036934]
+
+[node name="SaberAlterModel" parent="VisualModel" unique_id=1227543843 instance=ExtResource("2_saber_model")]

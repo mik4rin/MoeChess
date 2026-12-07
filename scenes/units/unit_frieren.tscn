@@ -1,0 +1,21 @@
+[gd_scene format=3 uid="uid://c60x76jykbabc"]
+
+[ext_resource type="Script" uid="uid://b8b8ieig2l2hg" path="res://scripts/Units/Frieren/FrierenUnit.cs" id="1_frieren_script"]
+[ext_resource type="PackedScene" uid="uid://cu0wjm8rxofhw" path="res://assets/characters/frieren/frieren.glb" id="2_frieren_model"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_unit"]
+radius = 0.4
+height = 3.0
+
+[node name="Frieren" type="CharacterBody3D" unique_id=1896145111]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1_frieren_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1489676645]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_unit")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=2107232767]
+
+[node name="FrierenModel" parent="VisualModel" unique_id=764286907 instance=ExtResource("2_frieren_model")]

@@ -1,0 +1,116 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/boards/ronova_domain/props/blood_moon_interest_orb.gd" id="0_script"]
+[ext_resource type="ArrayMesh" path="res://scenes/boards/ronova_domain/meshes/interest_pedestal.obj" id="1_ped"]
+[ext_resource type="ArrayMesh" path="res://scenes/boards/ronova_domain/meshes/blood_moon_sphere.obj" id="2_moon"]
+[ext_resource type="Material" path="res://scenes/boards/ronova_domain/materials/mat_obsidian_debris.tres" id="3_obs"]
+[ext_resource type="Material" path="res://scenes/boards/ronova_domain/materials/mat_interest_blood_moon.tres" id="4_moon_mat"]
+[ext_resource type="Material" path="res://scenes/boards/ronova_domain/materials/mat_blood_pool.tres" id="5_pool_mat"]
+[ext_resource type="Material" path="res://scenes/boards/ronova_domain/materials/mat_moon_corona.tres" id="6_corona"]
+
+[sub_resource type="QuadMesh" id="QuadMesh_pool"]
+size = Vector2(1.38, 1.38)
+orientation = 1
+
+[sub_resource type="QuadMesh" id="QuadMesh_corona"]
+size = Vector2(1.18, 1.18)
+
+[sub_resource type="Gradient" id="Gradient_drip"]
+offsets = PackedFloat32Array(0.0, 0.7, 1.0)
+colors = PackedColorArray(1.0, 0.14, 0.14, 1.0, 0.72, 0.02, 0.04, 0.95, 0.35, 0.0, 0.02, 0.0)
+
+[sub_resource type="GradientTexture1D" id="GradientTexture1D_drip"]
+gradient = SubResource("Gradient_drip")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_drip"]
+emission_shape = 6
+emission_ring_axis = Vector3(0, 1, 0)
+emission_ring_height = 0.08
+emission_ring_radius = 0.28
+emission_ring_inner_radius = 0.04
+direction = Vector3(0, -1, 0)
+spread = 8.0
+initial_velocity_min = 0.10
+initial_velocity_max = 0.28
+gravity = Vector3(0, -1.85, 0)
+scale_min = 0.72
+scale_max = 1.20
+color_ramp = SubResource("GradientTexture1D_drip")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_drop"]
+transparency = 1
+shading_mode = 0
+vertex_color_use_as_albedo = true
+albedo_color = Color(1.0, 0.16, 0.14, 1)
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_drop"]
+material = SubResource("StandardMaterial3D_drop")
+radius = 0.042
+height = 0.20
+radial_segments = 6
+rings = 2
+
+[sub_resource type="Animation" id="Animation_hover"]
+resource_name = "idle"
+length = 3.2
+loop_mode = 1
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("ActiveMoonVisual/MoonOrb:position:y")
+tracks/0/interp = 2
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0, 1.6, 3.2),
+"transitions": PackedFloat32Array(1, 1, 1),
+"update": 0,
+"values": [0.96, 1.08, 0.96]
+}
+
+[sub_resource type="AnimationLibrary" id="AnimationLibrary_hover"]
+_data = {
+&"idle": SubResource("Animation_hover")
+}
+
+[node name="BloodMoonInterestOrb" type="Node3D"]
+script = ExtResource("0_script")
+
+[node name="Pedestal" type="MeshInstance3D" parent="." groups=["shadow_casters"]]
+transform = Transform3D(1.82, 0, 0, 0, 1.38, 0, 0, 0, 1.82, 0, 0, 0)
+mesh = ExtResource("1_ped")
+surface_material_override/0 = ExtResource("3_obs")
+
+[node name="ActiveMoonVisual" type="Node3D" parent="."]
+
+[node name="BloodPool" type="MeshInstance3D" parent="ActiveMoonVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.285, 0)
+cast_shadow = 0
+mesh = SubResource("QuadMesh_pool")
+material_override = ExtResource("5_pool_mat")
+
+[node name="MoonOrb" type="MeshInstance3D" parent="ActiveMoonVisual" groups=["shadow_casters"]]
+transform = Transform3D(0.46, 0, 0, 0, 0.46, 0, 0, 0, 0.46, 0, 0.98, 0)
+mesh = ExtResource("2_moon")
+surface_material_override/0 = ExtResource("4_moon_mat")
+
+[node name="CoronaHalo" type="MeshInstance3D" parent="ActiveMoonVisual/MoonOrb"]
+cast_shadow = 0
+mesh = SubResource("QuadMesh_corona")
+material_override = ExtResource("6_corona")
+
+[node name="BloodDripParticles" type="GPUParticles3D" parent="ActiveMoonVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.66, 0)
+cast_shadow = 0
+amount = 12
+lifetime = 0.68
+fixed_fps = 60
+visibility_aabb = AABB(-0.7, -0.6, -0.7, 1.4, 0.85, 1.4)
+local_coords = true
+process_material = SubResource("ParticleProcessMaterial_drip")
+draw_pass_1 = SubResource("CapsuleMesh_drop")
+
+[node name="AnimationPlayer" type="AnimationPlayer" parent="."]
+libraries = {
+&"": SubResource("AnimationLibrary_hover")
+}
+autoplay = "idle"

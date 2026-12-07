@@ -1,0 +1,18 @@
+[gd_resource type="ShaderMaterial" load_steps=6 format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/matrix_void/materials/matrix_floor.gdshader" id="1_sh"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_glyph_atlas.png" id="2_gly"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_deck_albedo.png" id="3_alb"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_deck_normal.png" id="4_nrm"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_deck_roughness.png" id="5_rgh"]
+
+[resource]
+shader = ExtResource("1_sh")
+shader_parameter/glyph_atlas = ExtResource("2_gly")
+shader_parameter/deck_albedo = ExtResource("3_alb")
+shader_parameter/deck_normal = ExtResource("4_nrm")
+shader_parameter/deck_rough = ExtResource("5_rgh")
+shader_parameter/tile_size = 1.6
+shader_parameter/char_size = 0.4
+shader_parameter/type_speed = 6.2
+shader_parameter/normal_strength = 1.15

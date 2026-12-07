@@ -1,0 +1,15 @@
+[gd_resource type="ShaderMaterial" load_steps=3 format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/matrix_void/materials/matrix_rain_layered.gdshader" id="1_sh"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_glyph_atlas.png" id="2_gly"]
+
+[resource]
+shader = ExtResource("1_sh")
+shader_parameter/glyph_atlas = ExtResource("2_gly")
+shader_parameter/col_density = 135.0
+shader_parameter/row_density = 60.0
+shader_parameter/fall_speed = 13.6
+shader_parameter/brightness = 1.32
+shader_parameter/stream_coverage = 0.14
+shader_parameter/time_offset = 41.9
+shader_parameter/opaque_black_void = false

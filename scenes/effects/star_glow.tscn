@@ -1,0 +1,36 @@
+[gd_scene format=3 uid="uid://bqmoj5x6nfdao"]
+
+[ext_resource type="Script" uid="uid://kxnpn35b46qb" path="res://scripts/Effects/StarGlowEffect.cs" id="1_script"]
+[ext_resource type="PackedScene" uid="uid://db6pu45qp24du" path="res://assets/effects/hit/star_glow.glb" id="2_model"]
+
+[node name="StarGlowEffect" type="Node3D" unique_id=1070326886]
+script = ExtResource("1_script")
+Profile = null
+Duration = null
+NoDuration = null
+SfxId = null
+Mui = null
+FollowTarget = null
+Offset = null
+AutoFreeOnEnd = null
+LoopAnimation = null
+ExtendAnimationToDuration = null
+AnimationSpeed = null
+ProjectileSpeed = null
+LayerOrder = null
+TargetLocked = null
+AttachmentName = null
+BasisMode = null
+BaseScale = null
+SfxRotation = null
+FacingDirection = null
+SourcePos = null
+TargetPos = null
+ScaleOnUnit = null
+ScaleUnitRole = null
+TransitionType = null
+TransitionDuration = null
+
+[node name="StarModel" parent="." unique_id=78789985 instance=ExtResource("2_model")]
+
+[editable path="StarModel"]

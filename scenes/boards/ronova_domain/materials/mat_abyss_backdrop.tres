@@ -1,0 +1,11 @@
+[gd_resource type="ShaderMaterial" format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/ronova_domain/materials/ronova_abyss_backdrop.gdshader" id="1_sh"]
+[ext_resource type="Texture2D" path="res://assets/effects/textures/T_PerlinNoise_Tiled.png" id="2_noise"]
+
+[resource]
+shader = ExtResource("1_sh")
+shader_parameter/noise_tex = ExtResource("2_noise")
+shader_parameter/void_black = Color(0.025, 0.004, 0.008, 1)
+shader_parameter/abyss_crimson = Color(0.34, 0.03, 0.045, 1)
+shader_parameter/blood_glow = Color(0.92, 0.08, 0.1, 1)

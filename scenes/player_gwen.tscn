@@ -1,0 +1,48 @@
+[gd_scene format=3 uid="uid://bxw7ycw4ojgq0"]
+
+[ext_resource type="Script" uid="uid://wyehwfmjvvui" path="res://scripts/Players/player.gd" id="1_script"]
+[ext_resource type="PackedScene" uid="uid://ln77ur7lld6j" path="res://assets/characters/player_gwen/gwen.glb" id="2_gwen_scene"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
+radius = 0.4
+height = 1.6
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ring_opponent"]
+transparency = 1
+albedo_color = Color(1, 0.25, 0.25, 0.85)
+emission_enabled = true
+emission = Color(1, 0.2, 0.2, 1)
+emission_energy_multiplier = 2.0
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_ring"]
+material = SubResource("StandardMaterial3D_ring_opponent")
+height = 0.02
+radial_segments = 24
+
+[node name="PlayerGwen" type="CharacterBody3D" unique_id=33481831]
+collision_layer = 1
+script = ExtResource("1_script")
+model_scale = 1.0
+controllable = true
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=266193016]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_player")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=443538787]
+
+[node name="GwenModel" parent="VisualModel" unique_id=2137400436 instance=ExtResource("2_gwen_scene")]
+
+[node name="Geoset_9" parent="VisualModel/GwenModel/Armature/Skeleton3D" parent_id_path=PackedInt32Array(2137400436, 1506374137) index="2" unique_id=465056568]
+visible = false
+
+[node name="Geoset_11" parent="VisualModel/GwenModel/Armature/Skeleton3D" parent_id_path=PackedInt32Array(2137400436, 1506374137) index="3" unique_id=66353162]
+visible = false
+
+[node name="BaseRing" type="MeshInstance3D" parent="VisualModel" unique_id=743637943]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, 0)
+visible = false
+cast_shadow = 0
+mesh = SubResource("CylinderMesh_ring")
+
+[editable path="VisualModel/GwenModel"]

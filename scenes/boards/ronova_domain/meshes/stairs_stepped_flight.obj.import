@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://byp27u0mfi620"
+path="res://.godot/imported/stairs_stepped_flight.obj-c45dee6798620f93820d88336adb9a7f.mesh"
+
+[deps]
+
+files=["res://.godot/imported/stairs_stepped_flight.obj-c45dee6798620f93820d88336adb9a7f.mesh"]
+
+source_file="res://scenes/boards/ronova_domain/meshes/stairs_stepped_flight.obj"
+dest_files=["res://.godot/imported/stairs_stepped_flight.obj-c45dee6798620f93820d88336adb9a7f.mesh", "res://.godot/imported/stairs_stepped_flight.obj-c45dee6798620f93820d88336adb9a7f.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

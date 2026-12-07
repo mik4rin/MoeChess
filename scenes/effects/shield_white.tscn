@@ -1,0 +1,49 @@
+[gd_scene format=3 uid="uid://dsak8u8o3g8jt"]
+
+[ext_resource type="Script" uid="uid://duq5tve3rniow" path="res://scripts/Effects/shield_white_effect.gd" id="1_script"]
+[ext_resource type="PackedScene" uid="uid://u4kjb5mlxhl0" path="res://assets/effects/aura/shield_white.glb" id="2_glb"]
+[ext_resource type="Material" uid="uid://dm0h7qwxk12v3" path="res://assets/effects/aura/mat_shield_cloud.tres" id="3_cloud_mat"]
+[ext_resource type="Material" uid="uid://cbai0dwyhul67" path="res://assets/effects/aura/proc_mat_shield_cloud.tres" id="4_cloud_proc"]
+[ext_resource type="Material" path="res://assets/effects/aura/mat_shield_sparkle.tres" id="5_spark_mat"]
+[ext_resource type="Material" uid="uid://ce3ssdas51y0b" path="res://assets/effects/aura/proc_mat_shield_sparkle.tres" id="6_spark_proc"]
+[ext_resource type="Material" path="res://assets/effects/aura/mat_shield_ground_halo.tres" id="7_halo_mat"]
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_halo"]
+size = Vector2(3, 3)
+
+[sub_resource type="QuadMesh" id="QuadMesh_part"]
+
+[node name="ShieldWhiteEffect" type="Node3D" unique_id=1271381850]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0)
+script = ExtResource("1_script")
+
+[node name="ShieldModel" parent="." unique_id=1646463249 instance=ExtResource("2_glb")]
+transform = Transform3D(0.01, 0, 0, 0, 0.01, 0, 0, 0, 0.01, 0, -0.15999997, 0)
+
+[node name="GroundHalo" type="MeshInstance3D" parent="." unique_id=744458176]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.42, 0)
+material_override = ExtResource("7_halo_mat")
+cast_shadow = 0
+mesh = SubResource("PlaneMesh_halo")
+
+[node name="CloudParticles" type="GPUParticles3D" parent="." unique_id=2066003113]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.15, 0)
+material_override = ExtResource("3_cloud_mat")
+cast_shadow = 0
+amount = 20
+lifetime = 1.3
+preprocess = 0.8
+local_coords = true
+process_material = ExtResource("4_cloud_proc")
+draw_pass_1 = SubResource("QuadMesh_part")
+
+[node name="SparklesParticles" type="GPUParticles3D" parent="." unique_id=790558969]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.05, 0)
+material_override = ExtResource("5_spark_mat")
+cast_shadow = 0
+amount = 8
+lifetime = 1.1
+preprocess = 0.5
+local_coords = true
+process_material = ExtResource("6_spark_proc")
+draw_pass_1 = SubResource("QuadMesh_part")

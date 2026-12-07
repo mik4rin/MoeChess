@@ -1,0 +1,21 @@
+[gd_scene format=3 uid="uid://c7m5y1v8rapk2"]
+
+[ext_resource type="Script" uid="uid://cooarff3unblk" path="res://scripts/Units/Setsuna/SetsunaUnit.cs" id="1_setsuna_script"]
+[ext_resource type="PackedScene" uid="uid://cnwit7mf1seik" path="res://assets/characters/setsuna/setsuna.glb" id="2_setsuna_model"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_unit"]
+radius = 0.4
+height = 3.0
+
+[node name="Setsuna" type="CharacterBody3D" unique_id=1417800499]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1_setsuna_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=259657299]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_unit")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=1586041999]
+
+[node name="SetsunaModel" parent="VisualModel" unique_id=293383399 instance=ExtResource("2_setsuna_model")]

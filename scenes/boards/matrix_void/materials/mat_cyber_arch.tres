@@ -1,0 +1,12 @@
+[gd_resource type="ShaderMaterial" load_steps=5 format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/matrix_void/materials/matrix_cyber_obsidian.gdshader" id="1_sh"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_arch_albedo.png" id="2_alb"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_arch_normal.png" id="3_nrm"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_arch_roughness.png" id="4_rgh"]
+
+[resource]
+shader = ExtResource("1_sh")
+shader_parameter/arch_albedo = ExtResource("2_alb")
+shader_parameter/arch_normal = ExtResource("3_nrm")
+shader_parameter/arch_rough = ExtResource("4_rgh")

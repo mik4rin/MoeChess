@@ -1,0 +1,22 @@
+[gd_scene format=3 uid="uid://ce27jd5afqodh"]
+
+[ext_resource type="Script" uid="uid://cm33x5xmpqjv5" path="res://scripts/Units/Takamiyamio/TakamiyamioUnit.cs" id="1_takamiyamio_script"]
+[ext_resource type="PackedScene" uid="uid://di32ex023e3kn" path="res://assets/characters/takamiyaMio/takamiyamio.glb" id="2_takamiyamio_model"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_unit"]
+radius = 0.4
+height = 2.8
+
+[node name="Takamiyamio" type="CharacterBody3D" unique_id=1043011250]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1_takamiyamio_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=252958955]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_unit")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=908948842]
+transform = Transform3D(0.009, 0, 0, 0, 0.009, 0, 0, 0, 0.009, 0, 0, 0)
+
+[node name="TakamiyamioModel" parent="VisualModel" unique_id=581957524 instance=ExtResource("2_takamiyamio_model")]

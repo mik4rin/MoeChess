@@ -1,0 +1,61 @@
+[gd_scene load_steps=12 format=3]
+
+[ext_resource type="Script" path="res://scenes/boards/matrix_void/props/matrix_interest_digit.gd" id="1_script"]
+[ext_resource type="ArrayMesh" path="res://scenes/boards/matrix_void/meshes/interest_holo_pedestal.obj" id="2_ped_mesh"]
+[ext_resource type="ArrayMesh" path="res://scenes/boards/matrix_void/meshes/digit_1_retro.obj" id="3_d1_mesh"]
+[ext_resource type="ArrayMesh" path="res://scenes/boards/matrix_void/meshes/digit_0_retro.obj" id="4_d0_mesh"]
+[ext_resource type="Material" path="res://scenes/boards/matrix_void/materials/mat_cyber_arch.tres" id="5_ped_mat"]
+[ext_resource type="Material" path="res://scenes/boards/matrix_void/materials/mat_digit_one.tres" id="6_d1_mat"]
+[ext_resource type="Material" path="res://scenes/boards/matrix_void/materials/mat_digit_zero.tres" id="7_d0_mat"]
+[ext_resource type="ArrayMesh" path="res://scenes/boards/matrix_void/meshes/interest_holo_ring.obj" id="8_ring_mesh"]
+[ext_resource type="Material" path="res://scenes/boards/matrix_void/materials/mat_wireframe_neon.tres" id="9_ring_mat"]
+[ext_resource type="Material" path="res://scenes/boards/matrix_void/materials/mat_digit_glow_active.tres" id="10_glow_on"]
+[ext_resource type="Material" path="res://scenes/boards/matrix_void/materials/mat_digit_glow_inactive.tres" id="11_glow_off"]
+
+[node name="MatrixInterestDigit" type="Node3D"]
+script = ExtResource("1_script")
+
+[node name="PedestalMesh" type="MeshInstance3D" parent="." groups=["shadow_casters"]]
+layers = 1
+cast_shadow = 1
+mesh = ExtResource("2_ped_mesh")
+surface_material_override/0 = ExtResource("5_ped_mat")
+
+[node name="HoloSpinRing" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.28, 0)
+layers = 1
+cast_shadow = 0
+mesh = ExtResource("8_ring_mesh")
+surface_material_override/0 = ExtResource("9_ring_mat")
+
+[node name="DigitSpinner" type="Node3D" parent="."]
+transform = Transform3D(1.15, 0, 0, 0, 1.15, 0, 0, 0, 1.15, 0, 0.86, 0)
+
+[node name="DigitOne" type="MeshInstance3D" parent="DigitSpinner"]
+visible = false
+layers = 1
+cast_shadow = 0
+mesh = ExtResource("3_d1_mesh")
+surface_material_override/0 = ExtResource("6_d1_mat")
+
+[node name="DigitOneGlow" type="MeshInstance3D" parent="DigitSpinner/DigitOne"]
+layers = 1
+cast_shadow = 0
+mesh = ExtResource("3_d1_mesh")
+surface_material_override/0 = ExtResource("10_glow_on")
+
+[node name="DigitZero" type="MeshInstance3D" parent="DigitSpinner"]
+layers = 1
+cast_shadow = 0
+mesh = ExtResource("4_d0_mesh")
+surface_material_override/0 = ExtResource("7_d0_mat")
+
+[node name="DigitZeroGlow" type="MeshInstance3D" parent="DigitSpinner/DigitZero"]
+layers = 1
+cast_shadow = 0
+mesh = ExtResource("4_d0_mesh")
+surface_material_override/0 = ExtResource("11_glow_off")
+
+[node name="VisibleOnScreenEnabler3D" type="VisibleOnScreenEnabler3D" parent="."]
+aabb = AABB(-1.05, 0, -1.05, 2.1, 1.65, 2.1)
+enable_node_path = NodePath("..")

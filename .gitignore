@@ -1,0 +1,71 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# .NET build output
+bin/
+obj/
+
+# IDE, OS, and workspace state
+.vs/
+.idea/
+.vscode/
+*.code-workspace
+*.suo
+*.user
+.DS_Store
+Thumbs.db
+
+# Markdown files (keep only root README.md)
+*.md
+!/README.md
+
+# AI tools, agents, skills, and MCP configs
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.agents/
+.claude/
+.codex/
+.cursor/
+.cursorrules
+.gemini/
+.serena/
+.windsurf/
+.aider*
+opencode.json
+mcp.json
+.mcp.json
+
+# Third-party and raw assets (models, icons, VFX, effects, plugins)
+assets/characters/
+assets/icons/
+assets/effects/
+shared/
+addons/*
+!addons/asset_import_optimizer/
+*.blend
+*.blend1
+*.fbx
+*.psd
+*.xcf
+*.kra
+
+# Local staging and asset pipeline workspaces
+board_staging/
+vfx_staging/
+assets/references/
+assets/staging_model/
+
+# Temporary, backup, log, and local helper scripts
+*.tmp
+*.temp
+*.bak
+*.old
+*.orig
+*~
+*.log
+logs/
+*.bat
+*.ps1
+assets_backup_glbs/

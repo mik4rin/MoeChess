@@ -1,0 +1,21 @@
+[gd_scene format=3 uid="uid://vxqwa2qft7co"]
+
+[ext_resource type="Script" uid="uid://b33udu7016bqt" path="res://scripts/Units/Illyasviel/IllyasvielUnit.cs" id="1_illya_script"]
+[ext_resource type="PackedScene" uid="uid://dgdrja17agg1w" path="res://assets/characters/illyasviel/illyasviel.glb" id="2_illya_model"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_unit"]
+radius = 0.4
+height = 3.0
+
+[node name="Illyasviel" type="CharacterBody3D" unique_id=1916699246]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1_illya_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=547454161]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_unit")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=1196155292]
+
+[node name="IllyasvielModel" parent="VisualModel" unique_id=1788795719 instance=ExtResource("2_illya_model")]

@@ -1,0 +1,22 @@
+[gd_scene format=3 uid="uid://bi3kno7rm6akj"]
+
+[ext_resource type="Script" uid="uid://byl32x0a6e0cq" path="res://scripts/Units/Suigintou/SuigintouUnit.cs" id="1_suigintou_script"]
+[ext_resource type="PackedScene" uid="uid://j7h4fp1ans7p" path="res://assets/characters/suigintou/suigintou.glb" id="2_suigintou_model"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_unit"]
+radius = 0.4
+height = 2.8
+
+[node name="Suigintou" type="CharacterBody3D" unique_id=155112017]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1_suigintou_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=276485273]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_unit")
+
+[node name="VisualModel" type="Node3D" parent="." unique_id=759666550]
+transform = Transform3D(0.003, 0, 0, 0, 0.003, 0, 0, 0, 0.003, 0, 0, 0)
+
+[node name="SuigintouModel" parent="VisualModel" unique_id=171043877 instance=ExtResource("2_suigintou_model")]

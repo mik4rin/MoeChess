@@ -1,0 +1,21 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/Units/Misaka/MisakaUnit.cs" id="1_misaka_script"]
+[ext_resource type="PackedScene" path="res://assets/characters/misaka/misaka.glb" id="2_misaka_model"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_unit"]
+radius = 0.4
+height = 2.8
+
+[node name="Misaka" type="CharacterBody3D"]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1_misaka_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("CapsuleShape3D_unit")
+
+[node name="VisualModel" type="Node3D" parent="."]
+
+[node name="MisakaModel" parent="VisualModel" instance=ExtResource("2_misaka_model")]

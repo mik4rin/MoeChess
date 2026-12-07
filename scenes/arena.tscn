@@ -1,0 +1,198 @@
+[gd_scene format=3 uid="uid://cx8h2v5m4rat1"]
+
+[ext_resource type="Material" uid="uid://dm0y2q08r4x4k" path="res://materials/arena_floor.tres" id="1_floor_mat"]
+[ext_resource type="Script" uid="uid://cxg0k070h0iqk" path="res://scripts/Camera/camera_controller.gd" id="2_cam_script"]
+[ext_resource type="PackedScene" uid="uid://ira0db7pn5b1" path="res://scenes/player_paimon.tscn" id="3_ajq0i"]
+[ext_resource type="PackedScene" uid="uid://bxw7ycw4ojgq0" path="res://scenes/player_gwen.tscn" id="4_gwen_scene"]
+[ext_resource type="PackedScene" path="res://scenes/bench.tscn" id="6_bench_scene"]
+[ext_resource type="Script" uid="uid://cq1qfxfmggjn8" path="res://scripts/Units/UnitDragController.cs" id="7_drag_script"]
+[ext_resource type="PackedScene" path="res://scenes/hex_field.tscn" id="9_hex_scene"]
+[ext_resource type="PackedScene" uid="uid://bvyg7g2l5s2xk" path="res://scenes/ui/unit_inspect_card.tscn" id="11_inspect_ui"]
+[ext_resource type="PackedScene" path="res://scenes/ui/synergy_ui.tscn" id="12_synergy_ui"]
+[ext_resource type="Script" uid="uid://deum0el2lbe6" path="res://scripts/DevTools/DebugSpawnController.cs" id="13_debug_spawn"]
+[ext_resource type="Script" uid="uid://cwy2kcmjj8fkc" path="res://scripts/Combat/Grid/HexBattleGrid.cs" id="14_hex_grid"]
+[ext_resource type="Script" uid="uid://clj13hqs1sws" path="res://scripts/Combat/CombatSimulationController.cs" id="15_combat_sim"]
+[ext_resource type="Script" uid="uid://cqmjiw75r7u3p" path="res://scripts/Players/PlayerManager.cs" id="16_player_mgr"]
+[ext_resource type="Script" uid="uid://c2dbk0m0utvgf" path="res://scripts/UI/ScoutingUI.cs" id="17_scouting_ui"]
+[ext_resource type="Script" uid="uid://gv1murrxdqvx" path="res://scripts/Settings/SettingsManager.cs" id="18_settings_mgr"]
+[ext_resource type="Script" uid="uid://my2ho02nkck" path="res://scripts/UI/PerformanceOverlay.cs" id="19_perf_overlay"]
+[ext_resource type="Script" uid="uid://c51okpgo3i5wi" path="res://scripts/UI/GraphicsSettingsUI.cs" id="20_settings_ui"]
+[ext_resource type="Script" uid="uid://b351itm3baoht" path="res://scripts/UI/PauseMenu.cs" id="21_pause_menu"]
+[ext_resource type="Script" uid="uid://l84igodyh4nl" path="res://scripts/UI/ShopUI.cs" id="23_shop_ui"]
+[ext_resource type="Script" uid="uid://dy4y5vf0nap5v" path="res://scripts/UI/LoadingScreen.cs" id="24_load_screen"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
+sky_top_color = Color(0.52, 0.7, 0.9, 1)
+sky_horizon_color = Color(0.84, 0.8, 0.76, 1)
+ground_bottom_color = Color(0.28, 0.3, 0.34, 1)
+ground_horizon_color = Color(0.52, 0.55, 0.59, 1)
+
+[sub_resource type="Sky" id="Sky_env"]
+sky_material = SubResource("ProceduralSkyMaterial_sky")
+
+[sub_resource type="Environment" id="Environment_arena"]
+background_mode = 2
+sky = SubResource("Sky_env")
+ambient_light_source = 2
+ambient_light_color = Color(0.88, 0.93, 1, 1)
+ambient_light_energy = 0.34
+reflected_light_source = 1
+tonemap_mode = 0
+tonemap_exposure = 1.0
+ssao_radius = 0.5
+ssao_intensity = 0.85
+ssao_detail = 0.5
+glow_levels/1 = 0.35
+glow_levels/2 = 0.65
+glow_levels/3 = 0.35
+glow_levels/4 = 0.0
+glow_levels/5 = 0.0
+glow_intensity = 0.45
+glow_strength = 0.85
+glow_bloom = 0.0
+glow_blend_mode = 0
+glow_hdr_threshold = 1.3
+adjustment_enabled = true
+adjustment_brightness = 1.0
+adjustment_contrast = 1.06
+adjustment_saturation = 1.14
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_floor"]
+size = Vector3(31.894, 0.4, 28)
+
+[sub_resource type="BoxMesh" id="BoxMesh_floor"]
+material = ExtResource("1_floor_mat")
+size = Vector3(31.894, 0.4, 28)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_wall_ns"]
+size = Vector3(33.894, 3, 1)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_wall_ew"]
+size = Vector3(1, 3, 30)
+
+[node name="Arena" type="Node3D" unique_id=1784690362]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=372137771]
+environment = SubResource("Environment_arena")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=2143101378]
+transform = Transform3D(0.7071, -0.5, 0.5, 0, 0.7071, 0.7071, -0.7071, -0.5, 0.5, 0, 18, 12)
+light_color = Color(1, 0.96, 0.88, 1)
+light_energy = 1.0
+light_specular = 0.08
+shadow_enabled = true
+shadow_opacity = 0.52
+directional_shadow_mode = 1
+directional_shadow_max_distance = 45.0
+
+[node name="Camera3D" type="Camera3D" parent="." unique_id=1838689400]
+transform = Transform3D(1, 0, 0, 0, 0.6691306, 0.7431448, 0, -0.7431448, 0.6691306, 0, 21.18, 29.57)
+fov = 48.0
+far = 160.0
+script = ExtResource("2_cam_script")
+
+[node name="BoardFloor" type="StaticBody3D" parent="." unique_id=1911352065]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="BoardFloor" unique_id=693603418]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, 0)
+shape = SubResource("BoxShape3D_floor")
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="BoardFloor" unique_id=568276600]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.0056607723, -0.20766897, 0.0038778782)
+cast_shadow = 0
+mesh = SubResource("BoxMesh_floor")
+
+[node name="BoundaryWalls" type="Node3D" parent="." unique_id=136508227]
+
+[node name="NorthWall" type="StaticBody3D" parent="BoundaryWalls" unique_id=551980978]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, -14.5)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="BoundaryWalls/NorthWall" unique_id=1352661200]
+shape = SubResource("BoxShape3D_wall_ns")
+
+[node name="SouthWall" type="StaticBody3D" parent="BoundaryWalls" unique_id=983407210]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.5, 14.5)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="BoundaryWalls/SouthWall" unique_id=1863267990]
+shape = SubResource("BoxShape3D_wall_ns")
+
+[node name="EastWall" type="StaticBody3D" parent="BoundaryWalls" unique_id=481113978]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16.447, 1.5, 0)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="BoundaryWalls/EastWall" unique_id=1864736772]
+shape = SubResource("BoxShape3D_wall_ew")
+
+[node name="WestWall" type="StaticBody3D" parent="BoundaryWalls" unique_id=154989751]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -16.447, 1.5, 0)
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="BoundaryWalls/WestWall" unique_id=1078987745]
+shape = SubResource("BoxShape3D_wall_ew")
+
+[node name="Player" parent="." unique_id=1948979711 instance=ExtResource("3_ajq0i")]
+
+[node name="Player2" parent="." unique_id=86466115 instance=ExtResource("4_gwen_scene")]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 13, 0, -11)
+controllable = false
+
+[node name="PlayerHexField" parent="." unique_id=1313556685 instance=ExtResource("9_hex_scene")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 5.2)
+
+[node name="EnemyHexField" parent="." unique_id=547476565 instance=ExtResource("9_hex_scene")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -5.2)
+is_enemy_field = true
+
+[node name="PlayerBench" parent="." unique_id=86466117 instance=ExtResource("6_bench_scene")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 11.5)
+
+[node name="EnemyBench" parent="." unique_id=86466118 instance=ExtResource("6_bench_scene")]
+transform = Transform3D(-1, 0, -8.74228e-08, 0, 1, 0, 8.74228e-08, 0, -1, 0, 0, -11.5)
+visible = false
+is_player_bench = false
+slot_floor_color = Color(0.18, 0.12, 0.14, 1)
+slot_border_normal_color = Color(0.85, 0.35, 0.35, 0.6)
+glow_color = Color(1, 0.35, 0.3, 1)
+hover_glow_color = Color(1, 0.75, 0.2, 1)
+
+[node name="UnitDragController" type="Node3D" parent="." unique_id=86466119]
+script = ExtResource("7_drag_script")
+PlayerPath = NodePath("")
+
+[node name="UnitInspectUI" parent="." unique_id=2038447383 instance=ExtResource("11_inspect_ui")]
+
+[node name="SynergyUI" parent="." unique_id=1641970937 instance=ExtResource("12_synergy_ui")]
+
+[node name="DebugSpawnController" type="Node" parent="." unique_id=1641970938]
+script = ExtResource("13_debug_spawn")
+
+[node name="HexBattleGrid" type="Node" parent="." unique_id=1641970939]
+script = ExtResource("14_hex_grid")
+
+[node name="CombatSimulationController" type="Node" parent="." unique_id=1641970940]
+script = ExtResource("15_combat_sim")
+
+[node name="BoardsContainer" type="Node3D" parent="." unique_id=1641970943]
+
+[node name="PlayerManager" type="Node" parent="." unique_id=1641970941]
+script = ExtResource("16_player_mgr")
+
+[node name="ScoutingUI" type="CanvasLayer" parent="." unique_id=1641970942]
+script = ExtResource("17_scouting_ui")
+
+[node name="SettingsManager" type="Node" parent="." unique_id=1641970944]
+script = ExtResource("18_settings_mgr")
+
+[node name="PerformanceOverlay" type="CanvasLayer" parent="." unique_id=1641970945]
+script = ExtResource("19_perf_overlay")
+
+[node name="GraphicsSettingsUI" type="CanvasLayer" parent="." unique_id=1641970946]
+script = ExtResource("20_settings_ui")
+
+[node name="PauseMenu" type="CanvasLayer" parent="." unique_id=1641970947]
+script = ExtResource("21_pause_menu")
+
+[node name="ShopUI" type="CanvasLayer" parent="." unique_id=1641970949]
+script = ExtResource("23_shop_ui")
+
+[node name="LoadingScreen" type="CanvasLayer" parent="." unique_id=1641970950]
+layer = 100
+script = ExtResource("24_load_screen")

@@ -1,0 +1,8 @@
+[gd_resource type="ShaderMaterial" load_steps=3 format=3]
+
+[ext_resource type="Shader" path="res://scenes/boards/matrix_void/materials/matrix_phase_trail_fx.gdshader" id="1_sh"]
+[ext_resource type="Texture2D" path="res://scenes/boards/matrix_void/textures/matrix_glyph_atlas.png" id="2_gly"]
+
+[resource]
+shader = ExtResource("1_sh")
+shader_parameter/glyph_atlas = ExtResource("2_gly")
