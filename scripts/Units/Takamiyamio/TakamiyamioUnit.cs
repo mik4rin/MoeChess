@@ -54,7 +54,7 @@ public partial class TakamiyamioUnit : ChampionUnit
 	private void KillAlly(UnitBase unit)
 	{
 		unit.TakeDamage(unit.Stats.health_current, DamageType.TrueDamage, unitSource: null, isCrit: false, damageSource: DamageSource.Custom);
-		SFX.PlayAtPoint(unit.GetPosition(), "arcane_burst", new SfxOptions
+		VFX.PlayAtPoint(unit.GetPosition(), "arcane_burst", new VfxOptions
 		{
 			Source = unit,
 			SourceUnit = this,
@@ -103,11 +103,11 @@ public partial class TakamiyamioUnit : ChampionUnit
 				return;
 			}
 
-			var skillBeam = SFX.FireBeam(
+			var skillBeam = VFX.FireBeam(
 				source: temporary,
 				target: target,
-				sfx: "laser_blue_beam",
-				options: new SfxOptions
+				vfx: "laser_blue_beam",
+				options: new VfxOptions
 				{
 					SourceUnit = caster,
 					Duration = 1f,
@@ -235,7 +235,7 @@ public partial class TakamiyamioUnit : ChampionUnit
 				33,
 				99)
 			: ByStar(1.75f, 3.75f, 0f);
-		return MathF.Round(AP * apModifier, MidpointRounding.AwayFromZero);
+		return MathF.Round(AP * apModifier * (Stats?.dmg_multiplier ?? 1f), MidpointRounding.AwayFromZero);
 	}
 }
 
@@ -298,12 +298,8 @@ public class TakamiyamioAbility : UnitAbilityDefinition
 		Id = AbilityId;
 		Name = "Retribution";
 		Description = "Mio strikes down her target dealing {abi_dmg} {abi_dmgType}. She also [color=#97b9d2]reaves[/color] her target for [color=#97b9d2]5[/color] seconds.\n\nDamage: 175/375/???% of Ability Power\n\n[color=#707580]Reave: Increases max mana by 40%[/color]";
-		TargetType = "targeted";
-		CanCrit = false;
+		RequiresTarget = true;
 		Range = 10.0f;
 		CastTime = 1.25f;
-		IsDamagingAbility = false;
-		DamageType = DamageType.None;
-		TargetLimit = 1;
 	}
 }

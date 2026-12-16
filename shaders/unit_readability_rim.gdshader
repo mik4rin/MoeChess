@@ -16,9 +16,6 @@ void fragment() {
 	float inner_rim = pow(fresnel, rim_power) * (1.0 - smoothstep(0.84, 0.98, fresnel) * 0.65) * rim_strength;
 
 	float out_a = clamp(outer_dark + inner_rim, 0.0, 0.65);
-	if (out_a <= 0.008) {
-		discard;
-	}
 
 	vec3 out_rgb = (rim_color * inner_rim + dark_edge_color * outer_dark) / max(inner_rim + outer_dark, 0.0001);
 	ALBEDO = out_rgb;

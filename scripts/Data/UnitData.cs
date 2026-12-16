@@ -60,11 +60,11 @@ public class UnitData
 	public float damage_point { get; set; } = 0.0f;
 	public float projectile_speed { get; set; } = 18.0f;
 
-	// SFX Names
-	public string sfx_attack { get; set; } = "";
-	public string sfx_projectile { get; set; } = "";
-	public string sfx_hit { get; set; } = "";
-	public float scale_sfx { get; set; } = 1.0f;
+	// VFX Names
+	public string vfx_attack { get; set; } = "";
+	public string vfx_projectile { get; set; } = "";
+	public string vfx_hit { get; set; } = "";
+	public float scale_vfx { get; set; } = 1.0f;
 
 	// Attachment Points
 	public string attach_source { get; set; } = "weapon";

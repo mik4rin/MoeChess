@@ -31,6 +31,11 @@ public abstract partial class UnitBase : CharacterBody3D
 {
 	[Signal] public delegate void UnitInspectedEventHandler(UnitBase unit);
 
+	internal bool LastHitHadShield { get; private set; }
+	private static long _nextDeployOrder;
+	internal long LastDeployedOrder { get; set; }
+	internal void MarkFieldDeployed() => LastDeployedOrder = ++_nextDeployOrder;
+
 	// Unit Properties (Modifiable at runtime & in Inspector)
 	[ExportGroup("Unit Identity")]
 	[Export] public string UnitName { get; set; } = "BaseUnit";
@@ -39,7 +44,7 @@ public abstract partial class UnitBase : CharacterBody3D
     public bool IsSpawnedUnit { get; private set; }
 
     // Whether players and other units may select or target this unit.
-    public bool IsInteractable { get; private set; } = true;
+    public bool IsInteractable { get; internal set; } = true;
 
     // Remove this spawned unit when the current combat ends.
     public bool RemoveSpawnedUnitAfterCombat { get; private set; }
@@ -72,7 +77,9 @@ public abstract partial class UnitBase : CharacterBody3D
 		set
 		{
 			if (_owningPlayerNumber == value) return;
+			if (IsInsideTree()) UnregisterOwnerUnit(_owningPlayerNumber, this);
 			_owningPlayerNumber = value;
+			if (IsInsideTree()) RegisterOwnerUnit(_owningPlayerNumber, this);
 			if (IsInsideTree() && CachedMeshInstances.Count > 0)
 			{
 				UnitReadabilityManager.ApplyToUnit(this);
@@ -483,10 +490,17 @@ public abstract partial class UnitBase : CharacterBody3D
 	}
 
 	protected Skeleton3D _cachedSkeleton;
+	private Skeleton3D _boneNamesSkeleton;
+	private string[] _boneNames;
+	private ulong _boneNamesVersion;
+	private readonly Dictionary<string, string> _normalizedAttachmentNames = new(StringComparer.Ordinal);
 	protected bool _skeletonSearched;
 	protected readonly Dictionary<string, Node3D> _attachmentCache = new(StringComparer.OrdinalIgnoreCase);
 	protected readonly HashSet<string> _negativeAttachmentCache = new(StringComparer.OrdinalIgnoreCase);
 	protected readonly Dictionary<string, int> _boneIndexCache = new(StringComparer.OrdinalIgnoreCase);
+	private ulong _boneCacheFrame = ulong.MaxValue;
+	private Transform3D _boneCacheTransform;
+	private readonly Dictionary<int, Vector3> _frameBonePosCache = new();
 
 	public void InvalidateAttachmentCache()
 	{
@@ -495,23 +509,23 @@ public abstract partial class UnitBase : CharacterBody3D
 		_attachmentCache.Clear();
 		_negativeAttachmentCache.Clear();
 		_boneIndexCache.Clear();
+		_boneNamesSkeleton = null;
+		_boneNames = null;
+		_boneCacheFrame = ulong.MaxValue;
+		_frameBonePosCache.Clear();
 	}
 
 	public Vector3 GetAttachmentWorldPosition(string attachmentName)
 	{
 		if (!IsInsideTree()) return Position;
-		string name = attachmentName?.ToLowerInvariant().Trim() ?? "origin";
+		string request = attachmentName ?? "origin";
+		if (!_normalizedAttachmentNames.TryGetValue(request, out string name))
+			_normalizedAttachmentNames[request] = name = request.ToLowerInvariant().Trim();
 		if (name == "origin" || name == "feet" || name == "foot" || name == "ground" || name == "root")
 			return GetVisualWorldPosition();
 
-		if (!OptimizationConfig.Enabled)
-		{
-			_cachedSkeleton = null;
-			_skeletonSearched = false;
-			_attachmentCache.Clear();
-			_negativeAttachmentCache.Clear();
-			_boneIndexCache.Clear();
-		}
+		if (!OptimizationConfig.Enabled || (_cachedSkeleton != null && !GodotObject.IsInstanceValid(_cachedSkeleton)))
+			InvalidateAttachmentCache();
 
 		if (!_skeletonSearched && (_cachedSkeleton == null || !GodotObject.IsInstanceValid(_cachedSkeleton)))
 		{
@@ -522,52 +536,64 @@ public abstract partial class UnitBase : CharacterBody3D
 		var skel = _cachedSkeleton;
 		if (skel != null)
 		{
+			ulong version = skel.GetVersion();
+			if (_boneNamesSkeleton != skel || _boneNamesVersion != version || (_boneNames != null && _boneNames.Length != skel.GetBoneCount()))
+			{
+				_attachmentCache.Clear();
+				_negativeAttachmentCache.Clear();
+				_boneNamesSkeleton = skel;
+				_boneNamesVersion = version;
+				_boneNames = null;
+				_boneIndexCache.Clear();
+				_boneCacheFrame = ulong.MaxValue;
+				_frameBonePosCache.Clear();
+			}
 			if (!_boneIndexCache.TryGetValue(name, out int boneIdx))
 			{
 				boneIdx = -1;
 				int boneCount = skel.GetBoneCount();
-
-				for (int i = 0; i < boneCount; i++)
+				if (_boneNames == null || _boneNames.Length != boneCount)
 				{
-					string bname = skel.GetBoneName(i).ToLowerInvariant();
-					if (bname == name) { boneIdx = i; break; }
+					_boneNames = new string[boneCount];
+					_boneIndexCache.Clear();
 				}
 
-				if (boneIdx < 0)
+				string[] aliases = GetAttachmentAliases(name);
+				int bestAlias = aliases.Length;
+				for (int i = 0; i < boneCount; i++)
 				{
-					string[] aliases = name switch
+					string bname = _boneNames[i] ??= skel.GetBoneName(i).ToLowerInvariant();
+					if (bname == name) { boneIdx = i; break; }
+					for (int aliasIndex = 0; aliasIndex < bestAlias; aliasIndex++)
 					{
-						"weapon_tip" or "staff_tip" or "wand_tip" or "tip" => new[] { "bone071", "bone070", "bone069", "weapon_tip", "staff_tip", "tip", "hand right ref", "weapon ref", "bip001 r hand", "bip01 r hand" },
-						"weapon" or "hand_right" or "hand_r" or "r_hand" or "hand" => new[] { "hand right ref", "weapon ref", "bip001 r hand", "bip01 r hand", "hand right", "r hand", "hand.r" },
-						"chest" or "body" or "torso" or "center" => new[] { "chest ref", "chest", "bip001 spine2", "bip01 spine2", "bip001 spine1", "bip01 spine1", "spine2", "spine1" },
-						"head" or "face" => new[] { "head ref", "bip001 head", "bip01 head", "head" },
-						"overhead" => new[] { "overhead ref", "overhead" },
-						"hand_left" or "hand_l" or "l_hand" => new[] { "hand left ref", "bip001 l hand", "bip01 l hand", "hand left", "l hand", "hand.l" },
-						"foot_left" or "foot_l" or "l_foot" => new[] { "foot left ref", "bip001 l foot", "bip01 l foot", "foot left", "l foot", "foot.l" },
-						"foot_right" or "foot_r" or "r_foot" => new[] { "foot right ref", "bip001 r foot", "bip01 r foot", "foot right", "r foot", "foot.r" },
-						_ => new[] { name }
-					};
-
-					foreach (var alias in aliases)
-					{
-						for (int i = 0; i < boneCount; i++)
-						{
-							string bname = skel.GetBoneName(i).ToLowerInvariant();
-							if (alias == "head" && bname.Contains("overhead")) continue;
-							if (bname.Contains(alias))
-							{
-								boneIdx = i;
-								break;
-							}
-						}
-						if (boneIdx >= 0) break;
+						string alias = aliases[aliasIndex];
+						if (alias == "head" && bname.Contains("overhead")) continue;
+						if (!bname.Contains(alias)) continue;
+						bestAlias = aliasIndex;
+						boneIdx = i;
+						break;
 					}
 				}
 				_boneIndexCache[name] = boneIdx;
 			}
 
 			if (boneIdx >= 0 && skel.IsInsideTree())
-				return skel.GlobalTransform * skel.GetBoneGlobalPose(boneIdx).Origin;
+			{
+				ulong frame = Engine.GetProcessFrames();
+				Transform3D skelTransform = skel.GlobalTransform;
+				if (_boneCacheFrame != frame || _boneCacheTransform != skelTransform)
+				{
+					_boneCacheFrame = frame;
+					_boneCacheTransform = skelTransform;
+					_frameBonePosCache.Clear();
+				}
+				if (!_frameBonePosCache.TryGetValue(boneIdx, out Vector3 worldPos))
+				{
+					worldPos = skelTransform * skel.GetBoneGlobalPose(boneIdx).Origin;
+					_frameBonePosCache[boneIdx] = worldPos;
+				}
+				return worldPos;
+			}
 		}
 
 		if (_attachmentCache.TryGetValue(attachmentName, out var childNode))
@@ -612,6 +638,26 @@ public abstract partial class UnitBase : CharacterBody3D
 		};
 	}
 
+	public Transform3D GetAttachmentWorldTransform(string attachmentName)
+	{
+		string request = attachmentName ?? "origin";
+		Vector3 position = GetAttachmentWorldPosition(request);
+		if (IsInsideTree() && _normalizedAttachmentNames.TryGetValue(request, out string name)
+			&& name is not ("origin" or "feet" or "foot" or "ground" or "root"))
+		{
+			var skel = _cachedSkeleton;
+			if (_boneIndexCache.TryGetValue(name, out int boneIdx) && boneIdx >= 0
+				&& skel != null && skel.IsInsideTree())
+				return skel.GlobalTransform * skel.GetBoneGlobalPose(boneIdx);
+
+			if (_attachmentCache.TryGetValue(request, out var childNode) && childNode != null
+				&& GodotObject.IsInstanceValid(childNode) && childNode.IsInsideTree())
+				return childNode.GlobalTransform;
+		}
+
+		return new Transform3D(IsInsideTree() ? GlobalTransform.Basis : Transform.Basis, position);
+	}
+
 	protected static Skeleton3D FindFirstSkeleton(Node node)
 	{
 		if (node == null) return null;
@@ -644,16 +690,24 @@ public abstract partial class UnitBase : CharacterBody3D
 		return null;
 	}
 
+	private static readonly string[] AttachmentAliases0 = { "bone071", "bone070", "bone069", "weapon_tip", "staff_tip", "tip", "hand right ref", "weapon ref", "bip001 r hand", "bip01 r hand" };
+	private static readonly string[] AttachmentAliases1 = { "hand right ref", "weapon ref", "bip001 r hand", "bip01 r hand", "hand right", "r hand", "hand.r" };
+	private static readonly string[] AttachmentAliases2 = { "chest ref", "chest", "bip001 spine2", "bip01 spine2", "bip001 spine1", "bip01 spine1", "spine2", "spine1" };
+	private static readonly string[] AttachmentAliases3 = { "head ref", "bip001 head", "bip01 head", "head" };
+	private static readonly string[] AttachmentAliases4 = { "overhead ref", "overhead" };
+	private static readonly string[] AttachmentAliases5 = { "hand left ref", "bip001 l hand", "bip01 l hand", "hand left", "l hand", "hand.l" };
+	private static readonly string[] AttachmentAliases6 = { "foot left ref", "bip001 l foot", "bip01 l foot", "foot left", "l foot", "foot.l" };
+	private static readonly string[] AttachmentAliases7 = { "foot right ref", "bip001 r foot", "bip01 r foot", "foot right", "r foot", "foot.r" };
 	private static string[] GetAttachmentAliases(string name) => name switch
 	{
-		"weapon_tip" or "staff_tip" or "wand_tip" or "tip" => new[] { "bone071", "bone070", "bone069", "weapon_tip", "staff_tip", "tip", "hand right ref", "weapon ref", "bip001 r hand", "bip01 r hand" },
-		"weapon" or "hand_right" or "hand_r" or "r_hand" or "hand" => new[] { "hand right ref", "weapon ref", "bip001 r hand", "bip01 r hand", "hand right", "r hand", "hand.r" },
-		"chest" or "body" or "torso" or "center" => new[] { "chest ref", "chest", "bip001 spine2", "bip01 spine2", "bip001 spine1", "bip01 spine1", "spine2", "spine1" },
-		"head" or "face" => new[] { "head ref", "bip001 head", "bip01 head", "head" },
-		"overhead" => new[] { "overhead ref", "overhead" },
-		"hand_left" or "hand_l" or "l_hand" => new[] { "hand left ref", "bip001 l hand", "bip01 l hand", "hand left", "l hand", "hand.l" },
-		"foot_left" or "foot_l" or "l_foot" => new[] { "foot left ref", "bip001 l foot", "bip01 l foot", "foot left", "l foot", "foot.l" },
-		"foot_right" or "foot_r" or "r_foot" => new[] { "foot right ref", "bip001 r foot", "bip01 r foot", "foot right", "r foot", "foot.r" },
+		"weapon_tip" or "staff_tip" or "wand_tip" or "tip" => AttachmentAliases0,
+		"weapon" or "hand_right" or "hand_r" or "r_hand" or "hand" => AttachmentAliases1,
+		"chest" or "body" or "torso" or "center" => AttachmentAliases2,
+		"head" or "face" => AttachmentAliases3,
+		"overhead" => AttachmentAliases4,
+		"hand_left" or "hand_l" or "l_hand" => AttachmentAliases5,
+		"foot_left" or "foot_l" or "l_foot" => AttachmentAliases6,
+		"foot_right" or "foot_r" or "r_foot" => AttachmentAliases7,
 		_ => new[] { name }
 	};
 
@@ -689,6 +743,26 @@ public abstract partial class UnitBase : CharacterBody3D
 
 	public static readonly List<UnitBase> AllUnits = new();
 	private static readonly Dictionary<int, List<UnitBase>> _boardUnits = new();
+	private static readonly Dictionary<int, ulong> _boardPrunedFrame = new();
+	private static readonly Dictionary<int, List<UnitBase>> _ownerUnits = new();
+	private static readonly Dictionary<int, ulong> _ownerPrunedFrame = new();
+
+	private static void RegisterOwnerUnit(int ownerId, UnitBase unit)
+	{
+		if (ownerId <= 0 || unit == null) return;
+		if (!_ownerUnits.TryGetValue(ownerId, out var list))
+		{
+			list = new List<UnitBase>();
+			_ownerUnits[ownerId] = list;
+		}
+		if (!list.Contains(unit)) list.Add(unit);
+	}
+
+	private static void UnregisterOwnerUnit(int ownerId, UnitBase unit)
+	{
+		if (ownerId > 0 && unit != null && _ownerUnits.TryGetValue(ownerId, out var list))
+			list.Remove(unit);
+	}
 
 	private static void RegisterBoardUnit(int boardId, UnitBase unit)
 	{
@@ -717,17 +791,76 @@ public abstract partial class UnitBase : CharacterBody3D
 		if (boardId <= 0) boardId = 1;
 		if (_boardUnits.TryGetValue(boardId, out var list))
 		{
-			for (int i = list.Count - 1; i >= 0; i--)
+			ulong currentFrame = Engine.GetProcessFrames();
+			if (!_boardPrunedFrame.TryGetValue(boardId, out ulong lastFrame) || lastFrame != currentFrame)
 			{
-				var u = list[i];
-				if (u == null || !GodotObject.IsInstanceValid(u) || u.IsQueuedForDeletion())
+				_boardPrunedFrame[boardId] = currentFrame;
+				for (int i = list.Count - 1; i >= 0; i--)
 				{
-					list.RemoveAt(i);
+					var u = list[i];
+					if (u == null || !GodotObject.IsInstanceValid(u) || u.IsQueuedForDeletion())
+					{
+						list.RemoveAt(i);
+					}
 				}
 			}
 			return list;
 		}
 		return Array.Empty<UnitBase>();
+	}
+
+	public static void UnregisterUnit(UnitBase unit)
+	{
+		if (unit == null) return;
+		AllUnits.Remove(unit);
+		if (unit.BoardId > 0) UnregisterBoardUnit(unit.BoardId, unit);
+		if (unit._owningPlayerNumber > 0) UnregisterOwnerUnit(unit._owningPlayerNumber, unit);
+	}
+
+	public static IReadOnlyList<UnitBase> GetUnitsForOwner(int ownerId)
+	{
+		if (ownerId <= 0 || !_ownerUnits.TryGetValue(ownerId, out var list)) return Array.Empty<UnitBase>();
+		ulong currentFrame = Engine.GetProcessFrames();
+		if (!_ownerPrunedFrame.TryGetValue(ownerId, out ulong lastFrame) || lastFrame != currentFrame)
+		{
+			_ownerPrunedFrame[ownerId] = currentFrame;
+			for (int i = list.Count - 1; i >= 0; i--)
+			{
+				var u = list[i];
+				if (u == null || !GodotObject.IsInstanceValid(u) || u.IsQueuedForDeletion() || u._owningPlayerNumber != ownerId)
+					list.RemoveAt(i);
+			}
+		}
+		return list;
+	}
+
+	public static UnitBase FindBenchedUnit(int ownerId, int benchSlot, bool preferEnemyUnit)
+	{
+		if (ownerId <= 0 || benchSlot < 0) return null;
+		UnitBase match = null;
+		var owned = GetUnitsForOwner(ownerId);
+		for (int i = 0; i < owned.Count; i++)
+		{
+			var u = owned[i];
+			if (u.CurrentState == UnitState.Benched && u.BenchSlotIndex == benchSlot)
+			{
+				match = u;
+				if (u.IsEnemyUnit == preferEnemyUnit) return match;
+			}
+		}
+		return match;
+	}
+
+	public static UnitBase FindFieldUnit(int ownerId, Vector2I hex)
+	{
+		if (ownerId <= 0 || hex.X < 0 || hex.Y < 0) return null;
+		var owned = GetUnitsForOwner(ownerId);
+		for (int i = 0; i < owned.Count; i++)
+		{
+			var u = owned[i];
+			if (u.CurrentState == UnitState.OnField && u.HexCoord == hex) return u;
+		}
+		return null;
 	}
 
 	public static void FindUnitsInTree(Node node, List<UnitBase> list)
@@ -745,9 +878,16 @@ public abstract partial class UnitBase : CharacterBody3D
 		}
 	}
 
+	public ItemEffectEngine ItemEffects { get; private set; }
+
 	public override void _EnterTree()
 	{
 		base._EnterTree();
+		RegisterOwnerUnit(_owningPlayerNumber, this);
+		ItemEffects ??= new ItemEffectEngine(this);
+		Stats.EquipmentChanged += ItemEffects.Reconcile;
+		Stats.EquipmentChanged += OnEquipmentChanged;
+		ItemEffects.Reconcile();
 		if (!AllUnits.Contains(this))
 		{
 			AllUnits.Add(this);
@@ -760,6 +900,8 @@ public abstract partial class UnitBase : CharacterBody3D
 
 	public override void _ExitTree()
 	{
+		if (ItemEffects != null) Stats.EquipmentChanged -= ItemEffects.Reconcile;
+		Stats.EquipmentChanged -= OnEquipmentChanged;
 		ScreenSilhouetteOutline.ClearTarget(this);
 		UnitDeathFade.CleanupForUnit(this);
 		MoeChess.Combat.Determinism.CombatTickScheduler.CancelForOwner(this);
@@ -767,6 +909,7 @@ public abstract partial class UnitBase : CharacterBody3D
 		UnitVisualAnimationScheduler.Unregister(this);
 		base._ExitTree();
 		AllUnits.Remove(this);
+		UnregisterOwnerUnit(_owningPlayerNumber, this);
 		if (BoardId > 0)
 		{
 			UnregisterBoardUnit(BoardId, this);
@@ -869,6 +1012,8 @@ public abstract partial class UnitBase : CharacterBody3D
 		if (AnimPlayer != null)
 		{
 			_defaultAnimationProcessMode = AnimPlayer.ProcessMode;
+			if (AnimPlayer.CallbackModeProcess == AnimationMixer.AnimationCallbackModeProcess.Physics)
+				AnimPlayer.CallbackModeProcess = AnimationMixer.AnimationCallbackModeProcess.Idle;
 			AnimPlayer.PlaybackDefaultBlendTime = DefaultBlendTime;
 			AnimPlayer.AnimationFinished += OnAnimationFinished;
 		}
@@ -1140,6 +1285,8 @@ public abstract partial class UnitBase : CharacterBody3D
 		AnimPlayer = this.FindChild("AnimationPlayer", true, false) as AnimationPlayer;
 		if (AnimPlayer != null)
 		{
+			if (AnimPlayer.CallbackModeProcess == AnimationMixer.AnimationCallbackModeProcess.Physics)
+				AnimPlayer.CallbackModeProcess = AnimationMixer.AnimationCallbackModeProcess.Idle;
 			AnimPlayer.PlaybackDefaultBlendTime = DefaultBlendTime;
 			AnimPlayer.AnimationFinished += OnAnimationFinished;
 		}
@@ -1479,7 +1626,7 @@ public abstract partial class UnitBase : CharacterBody3D
 
 		if (active && _enableOutline && IsInsideTree())
 		{
-			float widthPx = IsBeingDragged ? 1.55f : 1.15f;
+			float widthPx = IsBeingDragged ? 0.62f : 0.46f;
 			ScreenSilhouetteOutline.SetTarget(this, _outlineColor, widthPx, IsBeingDragged);
 		}
 		else
@@ -1491,7 +1638,10 @@ public abstract partial class UnitBase : CharacterBody3D
 	private void OnUnitMouseEnter()
 	{
 		if (!IsInteractable) return;
+		int localId = UnitDragController.Instance?.LocalPlayerId ?? PlayerManager.Instance?.LocalPlayerId ?? 1;
+		if (!ItemAnvilDefinition.CanInteract(this, localId)) return;
 		if (UnitDragController.Instance != null && UnitDragController.Instance.IsDragging) return;
+		if (ItemInventoryUI.Instance?.SuppressUnitHover == true) return;
 		_isHovered = true;
 		SetOutlineVisible(true);
 	}
@@ -1512,10 +1662,11 @@ public abstract partial class UnitBase : CharacterBody3D
 		if (Collider == null)
 			Collider = GetNodeOrNull<CollisionShape3D>("CollisionShape3D");
 
-		if (VisualModel != null)
+		bool dimensionsChanged = false;
+		if (VisualModel != null && VisualModel.Scale != Vector3.One * _modelScale)
 		{
 			VisualModel.Scale = Vector3.One * _modelScale;
-			_shadowFootprintDirty = true;
+			dimensionsChanged = true;
 		}
 		if (Collider != null && Collider.Shape is CapsuleShape3D capsule)
 		{
@@ -1530,16 +1681,22 @@ public abstract partial class UnitBase : CharacterBody3D
 			float h = Mathf.Max(r * 2.01f, _collisionHeight * colliderScale);
 			if (h > capsule.Height)
 			{
-				capsule.Height = h;
-				capsule.Radius = r;
+				if (capsule.Height != h) { capsule.Height = h; dimensionsChanged = true; }
+				if (capsule.Radius != r) { capsule.Radius = r; dimensionsChanged = true; }
 			}
 			else
 			{
-				capsule.Radius = r;
-				capsule.Height = h;
+				if (capsule.Radius != r) { capsule.Radius = r; dimensionsChanged = true; }
+				if (capsule.Height != h) { capsule.Height = h; dimensionsChanged = true; }
 			}
-			Collider.Position = new Vector3(0, h * 0.5f, 0);
+			Vector3 colliderPosition = new Vector3(0, h * 0.5f, 0);
+			if (Collider.Position != colliderPosition)
+			{
+				Collider.Position = colliderPosition;
+				dimensionsChanged = true;
+			}
 		}
+		if (dimensionsChanged) _shadowFootprintDirty = true;
 		HealthBar3D?.UpdatePosition();
 	}
 
@@ -1883,6 +2040,7 @@ public abstract partial class UnitBase : CharacterBody3D
 		else
 		{
 			CurrentState = UnitState.OnField;
+			MarkFieldDeployed();
 			BenchSlotIndex = -1;
 			if (IsEnemyUnit)
 				SetFacingSouth(); // enemy fielded units face south toward player
@@ -1987,10 +2145,25 @@ public abstract partial class UnitBase : CharacterBody3D
 	}
 
 	private int _attackVariantIndex = 0;
+	private bool _pendingStandAfterAnim;
 
 	public virtual void PlayStand() => PlayStand(true);
 	public virtual void PlayStand(bool loop)
 	{
+		if (CurrentState == UnitState.OnField && CombatAI?.IsCombatActive == true && AnimPlayer != null && AnimPlayer.IsPlaying())
+		{
+			string current = AnimPlayer.CurrentAnimation;
+			var anim = AnimPlayer.HasAnimation(current) ? AnimPlayer.GetAnimation(current) : null;
+			if (anim != null && anim.LoopMode == Animation.LoopModeEnum.None
+				&& current != StandAnimName && current != WalkAnimName
+				&& current != "stand" && current != "stand_normal" && current != "idle" && current != "Stand"
+				&& current != "walk" && current != "walk_normal" && current != "run" && current != "Walk" && current != "Run")
+			{
+				_pendingStandAfterAnim = true;
+				return;
+			}
+		}
+
 		_isPlayingStopAnim = false;
 		PlayAnimationWithFallbacks(StandAnimName, loop, 1.0f, false, 0.25, "stand", "stand_normal", "idle", "Stand");
 	}
@@ -1998,6 +2171,7 @@ public abstract partial class UnitBase : CharacterBody3D
 	public virtual void PlayWalk() => PlayWalk(true);
 	public virtual void PlayWalk(bool loop)
 	{
+		_pendingStandAfterAnim = false;
 		_isPlayingStopAnim = false;
 		PlayAnimationWithFallbacks(WalkAnimName, loop, 1.0f, false, 0.2, "walk", "walk_normal", "run", "Walk", "Run");
 	}
@@ -2023,6 +2197,11 @@ public abstract partial class UnitBase : CharacterBody3D
 
 	protected virtual void OnAnimationFinished(StringName animName)
 	{
+		if (_pendingStandAfterAnim && !Stats.IsDead)
+		{
+			_pendingStandAfterAnim = false;
+			PlayStand(true);
+		}
 		string nameStr = animName.ToString();
 		if (_isPlayingStopAnim || nameStr == "walk_stop" || nameStr == "10")
 		{
@@ -2033,6 +2212,7 @@ public abstract partial class UnitBase : CharacterBody3D
 
 	private void ResetAnimationToStand()
 	{
+		_pendingStandAfterAnim = false;
 		_isPlayingStopAnim = false;
 		if (AnimPlayer != null && GodotObject.IsInstanceValid(AnimPlayer))
 		{
@@ -2047,6 +2227,7 @@ public abstract partial class UnitBase : CharacterBody3D
 	public virtual void PlayAttack(int variantIndex, bool loop) => PlayAttack(variantIndex, loop, 1.0f);
 	public virtual void PlayAttack(int variantIndex, bool loop, float speedScale)
 	{
+		_pendingStandAfterAnim = false;
 		string targetAnim = null;
 		if (AttackAnimNames != null && AttackAnimNames.Count > 0)
 		{
@@ -2072,13 +2253,25 @@ public abstract partial class UnitBase : CharacterBody3D
 	}
 
 	public virtual void PlayCast() => PlayCast(false);
-	public virtual void PlayCast(bool loop) => PlayAnimationWithFallbacks(CastAnimName, loop, 1.0f, true, "cast", "spell", "Spell", "Spell - 1", "Spell - 2", "Spell - 3");
+	public virtual void PlayCast(bool loop)
+	{
+		_pendingStandAfterAnim = false;
+		PlayAnimationWithFallbacks(CastAnimName, loop, 1.0f, true, "cast", "spell", "Spell", "Spell - 1", "Spell - 2", "Spell - 3");
+	}
 
 	public virtual void PlayDeath() => PlayDeath(false);
-	public virtual void PlayDeath(bool loop) => PlayAnimationWithFallbacks(DeathAnimName, loop, 1.0f, true, "death", "Death", "Death - 1", "Death - 2", "Die", "die");
+	public virtual void PlayDeath(bool loop)
+	{
+		_pendingStandAfterAnim = false;
+		PlayAnimationWithFallbacks(DeathAnimName, loop, 1.0f, true, "death", "Death", "Death - 1", "Death - 2", "Die", "die");
+	}
 
 	public virtual void PlayWin() => PlayWin(true);
-	public virtual void PlayWin(bool loop) => PlayAnimationWithFallbacks(WinAnimName, loop, 1.0f, false, "win", "victory", "Victory", "Stand - 2");
+	public virtual void PlayWin(bool loop)
+	{
+		_pendingStandAfterAnim = false;
+		PlayAnimationWithFallbacks(WinAnimName, loop, 1.0f, false, "win", "victory", "Victory", "Stand - 2");
+	}
 
 	public void PlayIdle() => PlayStand();
 
@@ -2182,7 +2375,6 @@ public abstract partial class UnitBase : CharacterBody3D
 			Stats.ability = data.AbilityId;
 			var abiTpl = GameDatabase.GetAbility(data.AbilityId);
 			Ability = abiTpl != null ? abiTpl.Clone() : new AbilityData { Id = data.AbilityId };
-			Stats.ability_can_crit_base = Ability?.CanCrit ?? false;
 			Stats.cast_time = Ability?.CastTime ?? (data.cast_time > 0.05f ? data.cast_time : 0.5f);
 			Stats.can_cast_without_target = data.can_cast_without_target;
 			Stats.ms = data.ms;
@@ -2206,10 +2398,10 @@ public abstract partial class UnitBase : CharacterBody3D
 			Stats.damage_point_ratio = data.damage_point_ratio > 0.001f ? data.damage_point_ratio : CombatTuning.DefaultDamagePointRatio;
 			Stats.damage_point = data.damage_point;
 			if (data.projectile_speed > 0.001f) Stats.projectile_speed = data.projectile_speed;
-			Stats.sfx_attack = data.sfx_attack ?? "";
-			Stats.sfx_projectile = data.sfx_projectile ?? "";
-			Stats.sfx_hit = data.sfx_hit ?? "";
-			Stats.scale_sfx = data.scale_sfx > 0.01f ? data.scale_sfx : 1.0f;
+			Stats.vfx_attack = data.vfx_attack ?? "";
+			Stats.vfx_projectile = data.vfx_projectile ?? "";
+			Stats.vfx_hit = data.vfx_hit ?? "";
+			Stats.scale_vfx = data.scale_vfx > 0.01f ? data.scale_vfx : 1.0f;
 			Stats.attach_source = !string.IsNullOrEmpty(data.attach_source) ? data.attach_source : "weapon";
 			Stats.attach_target = !string.IsNullOrEmpty(data.attach_target) ? data.attach_target : "chest";
 
@@ -2237,11 +2429,13 @@ public abstract partial class UnitBase : CharacterBody3D
 
 		// Reapply equipped items so item stats are never lost on star-up
 		Stats?.ReapplyEquippedItems();
+		ItemEffects?.Reconcile();
 
 		// Update health_current to match total health with permanent and item bonuses
 		if (Stats != null)
 		{
 			Stats.health_current = Stats.health_total;
+			Stats.mana_current = Mathf.Clamp(Stats.mana_starting, 0, Stats.mana_total);
 		}
 	}
 
@@ -2412,46 +2606,63 @@ public abstract partial class UnitBase : CharacterBody3D
 		return strongest ?? (CurrentState == UnitState.OnField ? this : null);
 	}
 
+	private static readonly Dictionary<string, List<UnitBase>> _strongestGroupScratch = new(StringComparer.OrdinalIgnoreCase);
+	private static readonly Stack<List<UnitBase>> _strongestListPool = new();
+	private static readonly Comparison<UnitBase> _descendingStrengthComparison = (a, b) => CompareUnitStrength(b, a);
+
 	public static void UpdateStrongestUnitsForPlayer(int boardId, int playerId, string unitName = null)
 	{
 		if (boardId <= 0 && playerId <= 0) return;
 		int bId = boardId > 0 ? boardId : playerId;
 		var boardUnits = GetUnitsForBoard(bId);
-		var grouped = new Dictionary<string, List<UnitBase>>(StringComparer.OrdinalIgnoreCase);
+		_strongestGroupScratch.Clear();
 
-		for (int i = 0; i < boardUnits.Count; i++)
+		try
 		{
-			var u = boardUnits[i];
-			if (u == null || !GodotObject.IsInstanceValid(u) || u.IsQueuedForDeletion()) continue;
-			if (u.BoardId != bId || (playerId > 0 && u.OwningPlayerNumber != playerId)) continue;
-			if (u.CurrentState != UnitState.OnField || u.Stats == null || u.Stats.IsDead || u.Stats.health_current <= 0)
+			for (int i = 0; i < boardUnits.Count; i++)
 			{
-				if (u.IsStrongestUnit)
+				var u = boardUnits[i];
+				if (u == null || !GodotObject.IsInstanceValid(u) || u.IsQueuedForDeletion()) continue;
+				if (u.BoardId != bId || (playerId > 0 && u.OwningPlayerNumber != playerId)) continue;
+				if (u.CurrentState != UnitState.OnField || u.Stats == null || u.Stats.IsDead || u.Stats.health_current <= 0)
 				{
-					u.IsStrongestUnit = false;
+					if (u.IsStrongestUnit)
+					{
+						u.IsStrongestUnit = false;
+					}
+					continue;
 				}
-				continue;
-			}
-			if (!string.IsNullOrEmpty(unitName) && !string.Equals(u.UnitName, unitName, StringComparison.OrdinalIgnoreCase))
-				continue;
+				if (!string.IsNullOrEmpty(unitName) && !string.Equals(u.UnitName, unitName, StringComparison.OrdinalIgnoreCase))
+					continue;
 
-			if (!grouped.TryGetValue(u.UnitName, out var list))
-			{
-				list = new List<UnitBase>();
-				grouped[u.UnitName] = list;
+				if (!_strongestGroupScratch.TryGetValue(u.UnitName, out var list))
+				{
+					list = _strongestListPool.Count > 0 ? _strongestListPool.Pop() : new List<UnitBase>();
+					list.Clear();
+					_strongestGroupScratch[u.UnitName] = list;
+				}
+				list.Add(u);
 			}
-			list.Add(u);
+
+			foreach (var (_, list) in _strongestGroupScratch)
+			{
+				list.Sort(_descendingStrengthComparison); // Descending strength
+				for (int i = 0; i < list.Count; i++)
+				{
+					bool isStrongest = (i == 0);
+					var u = list[i];
+					u.IsStrongestUnit = isStrongest;
+				}
+			}
 		}
-
-		foreach (var (name, list) in grouped)
+		finally
 		{
-			list.Sort((a, b) => CompareUnitStrength(b, a)); // Descending strength
-			for (int i = 0; i < list.Count; i++)
+			foreach (var (_, list) in _strongestGroupScratch)
 			{
-				bool isStrongest = (i == 0);
-				var u = list[i];
-				u.IsStrongestUnit = isStrongest;
+				list.Clear();
+				_strongestListPool.Push(list);
 			}
+			_strongestGroupScratch.Clear();
 		}
 	}
 
@@ -2680,6 +2891,7 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		}
 		RoundStacks.Clear();
 		SetProcess(false);
+		ItemEffects?.RefreshBuffs();
 		HealthBar3D?.UpdateBars();
 	}
 
@@ -2834,6 +3046,7 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 
 	public void ResetRoundDamage()
 	{
+		ItemEffects?.ResetRound();
 		RoundMagicDamageDealt = 0f;
 		RoundPhysicalDamageDealt = 0f;
 		RoundTrueDamageDealt = 0f;
@@ -2856,7 +3069,7 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 	private int _abilityCritOverrideGeneration = 0;
 
 	// True if abilities can currently crit (attacks always roll crit_ch).
-	public bool CanAbilityCrit => Stats?.can_ability_crit ?? (Ability?.CanCrit ?? false);
+	public bool CanAbilityCrit => Stats?.can_ability_crit ?? false;
 
 	// Toggles ability crit override, optionally reverting after duration.
 	public void SetAbilityCanCrit(bool enabled, float duration = 0f)
@@ -2952,7 +3165,7 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 				finalCrit = RollCriticalStrike(unitSource, damageSource);
 				if (finalCrit && unitSource?.Stats != null)
 				{
-					float critMult = unitSource.Stats.crit_dmg > 0f ? unitSource.Stats.crit_dmg : 1.5f;
+					float critMult = unitSource.Stats.EffectiveCritDamage;
 					finalDamage *= critMult;
 				}
 			}
@@ -3020,7 +3233,10 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 			}
 			HealthBar3D?.UpdateBars();
 			unitSource?.RecordDamageDealt(finalType, dealt);
-			CombatEvents.EmitDamageDealt(unitSource, this, finalType, dealt, finalCrit, damageSource);
+			bool previousHadShield = LastHitHadShield;
+			LastHitHadShield = preShield > 0f;
+			try { CombatEvents.EmitDamageDealt(unitSource, this, finalType, dealt, finalCrit, damageSource); }
+			finally { LastHitHadShield = previousHadShield; }
 			if (Stats.IsDead && !_takedownsAttributed)
 			{
 				_takedownsAttributed = true;
@@ -3050,23 +3266,23 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		int bId = BoardId > 0 ? BoardId : OwningPlayerNumber;
 		UpdateStrongestUnitsForPlayer(bId, OwningPlayerNumber, UnitName);
 
-		// Detach child SFXs so they survive unit death and finish their animations
+		// Detach child VFXs so they survive unit death and finish their animations
 		if (IsInsideTree() && GetParent() is Node parentNode && GodotObject.IsInstanceValid(parentNode) && parentNode.IsInsideTree())
 		{
 			for (int i = GetChildCount() - 1; i >= 0; i--)
 			{
 				var child = GetChild(i);
-				if (child is SpecialEffect sfxChild && !sfxChild.IsQueuedForDeletion() && sfxChild.IsInsideTree())
+				if (child is SpecialEffect vfxChild && !vfxChild.IsQueuedForDeletion() && vfxChild.IsInsideTree())
 				{
-					sfxChild.FollowTarget = false;
-					sfxChild.Reparent(parentNode, keepGlobalTransform: true);
-					sfxChild.EndEffect(immediate: false);
+					vfxChild.FollowTarget = false;
+					vfxChild.Reparent(parentNode, keepGlobalTransform: true);
+					vfxChild.EndEffect(immediate: false);
 				}
 			}
 		}
 
 		NeutralItemLoot.Instance?.OnNeutralDefeated(this);
-		SFX.OnUnitDied(this);
+		VFX.OnUnitDied(this);
 
 		// 1. Immediately halt combat AI and release grid reservations
 		if (CombatAI != null)
@@ -3255,11 +3471,11 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		_triggerSleepMap.Clear();
 	}
 
-	public bool RemoveSfx(string id, bool immediate = false) => SFX.RemoveSfx(id, immediate);
-	public bool HasSfx(string id) => SFX.HasSfx(id);
+	public bool RemoveVfx(string id, bool immediate = false) => VFX.RemoveVfx(id, immediate);
+	public bool HasVfx(string id) => VFX.HasVfx(id);
 
 	
-	// Launches a per-target missile volley using built-in or .tscn SFX.
+	// Launches a per-target missile volley using built-in or .tscn VFX.
 	
 	public void LaunchMissileVolley(TriggerContext ctx, MissileVolleyConfig config)
 	{
@@ -3273,8 +3489,8 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		TriggerContext ctx,
 		int missileCount,
 		float damagePerMissile,
-		string projectileSfx = "",
-		string impactSfx = "",
+		string projectileVfx = "",
+		string impactVfx = "",
 		float speed = 20.0f,
 		float arcHeight = 1.0f,
 		float initialDelay = 0.3f,
@@ -3293,11 +3509,11 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		bool targetLocked = true,
 		Vector3 projectileScale = default,
 		Vector3 impactScale = default,
-		string trailSfx = "",
-		Vector3 trailSfxScale = default,
-		Color trailSfxColor = default,
-		StarTrailProfile trailSfxProfile = null,
-		StarExplodeProfile impactSfxProfile = null,
+		string trailVfx = "",
+		Vector3 trailVfxScale = default,
+		Color trailVfxColor = default,
+		StarTrailProfile trailVfxProfile = null,
+		StarExplodeProfile impactVfxProfile = null,
 		StarRayProfile starRayProfile = null,
 		Color rayColor = default,
 		float rayScale = 0f)
@@ -3306,8 +3522,8 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		{
 			MissileCount = missileCount,
 			DamagePerMissile = damagePerMissile,
-			ProjectileSfx = projectileSfx,
-			ImpactSfx = impactSfx,
+			ProjectileVfx = projectileVfx,
+			ImpactVfx = impactVfx,
 			Speed = speed,
 			ArcHeight = arcHeight,
 			InitialDelay = initialDelay,
@@ -3317,11 +3533,11 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 			ImpactColor = impactColor,
 			ProjectileScale = projectileScale == Vector3.Zero ? Vector3.One : projectileScale,
 			ImpactScale = impactScale == Vector3.Zero ? Vector3.One : impactScale,
-			TrailSfx = trailSfx,
-			TrailSfxScale = trailSfxScale == Vector3.Zero ? Vector3.One : trailSfxScale,
-			TrailSfxColor = trailSfxColor,
-			TrailSfxProfile = trailSfxProfile,
-			ImpactSfxProfile = impactSfxProfile,
+			TrailVfx = trailVfx,
+			TrailVfxScale = trailVfxScale == Vector3.Zero ? Vector3.One : trailVfxScale,
+			TrailVfxColor = trailVfxColor,
+			TrailVfxProfile = trailVfxProfile,
+			ImpactVfxProfile = impactVfxProfile,
 			StarRayProfile = starRayProfile,
 			RayColor = rayColor,
 			RayScale = rayScale,
@@ -3706,6 +3922,7 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 			if (statusName != null) Stats?.RemoveStatus(statusName);
 		}
 		_activeBuffs.Clear();
+		ItemEffects?.RefreshBuffs();
 	}
 
 	
@@ -3754,6 +3971,11 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 	
 	public bool IsCasting => CombatAI != null && CombatAI.AIState == CombatAIState.Casting;
 
+	private void OnEquipmentChanged()
+	{
+		if (CurrentState == UnitState.OnField) SynergyManager.OnUnitEquipmentChanged(this);
+	}
+
 	public bool HasAnySynergies
 	{
 		get
@@ -3772,6 +3994,8 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 					if (SynergyTable.HasSynergy(t)) return true;
 				}
 			}
+			foreach (int id in Stats.items)
+				if (!string.IsNullOrWhiteSpace(GameDatabase.GetItem(id)?.GrantsSynergy)) return true;
 			return false;
 		}
 	}
@@ -4243,9 +4467,7 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		dict["ability_id"] = Stats.ability;
 		dict["ability_name"] = Ability?.Name ?? "";
 		dict["ability_desc"] = Ability?.Description ?? "";
-		dict["ability_damage_type"] = Ability?.DamageTypeString ?? "magical";
 		dict["ability_icon"] = Ability?.Icon ?? "";
-		dict["ability_target_limit"] = Ability?.TargetLimit ?? 1;
 		dict["items"] = new Godot.Collections.Array<int>(Stats.items);
 		dict["status"] = new Godot.Collections.Array<string>(Stats.status);
 		var buffsArr = new Godot.Collections.Array<string>();
@@ -4262,13 +4484,13 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		string traitStr = Stats.unit_traits.Length > 0 ? string.Join(", ", Stats.unit_traits) : "None";
 		var activeStatuses = Stats?.ActiveStatuses;
 		string statusBulletStr = activeStatuses != null && activeStatuses.Count > 0
-			? string.Join("\n", System.Linq.Enumerable.Select(activeStatuses, s => float.IsPositiveInfinity(s.Duration) ? $"- {s.Name} (∞)" : $"- {s.Name} ({Mathf.Max(0f, s.Duration):F2})"))
+			? string.Join("\n", System.Linq.Enumerable.Select(activeStatuses, s => float.IsPositiveInfinity(s.Duration) ? $"- {s.Name}" : $"- {s.Name} ({Mathf.Max(0f, s.Duration):F2})"))
 			: "- None";
 		string buffBulletStr = _activeBuffs.Count > 0
-			? string.Join("\n", System.Linq.Enumerable.Select(_activeBuffs, b => float.IsPositiveInfinity(b.Duration) ? $"- {b.Name} (∞)" : $"- {b.Name} ({Mathf.Max(0f, b.Duration):F2})"))
+			? string.Join("\n", System.Linq.Enumerable.Select(_activeBuffs, b => float.IsPositiveInfinity(b.Duration) ? $"- {b.Name}" : $"- {b.Name} ({Mathf.Max(0f, b.Duration):F2})"))
 			: "- None";
 		var abi = Ability ?? GameDatabase.GetAbility(Stats.ability);
-		string abiStr = abi != null ? $"{abi.Name} [{abi.DamageTypeString.ToUpper()}] (Max {abi.TargetLimit} Targets) - {abi.Description}" : $"Ability ID {Stats.ability}";
+		string abiStr = abi != null ? $"{abi.Name} - {abi.Description}" : $"Ability ID {Stats.ability}";
 
 		return $"========================================\n" +
 			   $"[UNIT INSPECTION] {UnitName} (★{Stats.star_lv} | Cost: {Cost})\n" +
@@ -4314,7 +4536,8 @@ public void SetKeyedPermanentStatBonus(string sourceKey, string statName, float 
 		if (AnimPlayer != null && AnimPlayer.HasAnimation(animName))
 		{
 			var anim = AnimPlayer.GetAnimation(animName);
-			anim.LoopMode = loop ? Animation.LoopModeEnum.Linear : Animation.LoopModeEnum.None;
+			var loopMode = loop ? Animation.LoopModeEnum.Linear : Animation.LoopModeEnum.None;
+			if (anim.LoopMode != loopMode) anim.LoopMode = loopMode;
 			if (!forceRestart && AnimPlayer.CurrentAnimation == animName && AnimPlayer.IsPlaying())
 			{
 				return;

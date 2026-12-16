@@ -298,7 +298,7 @@ public partial class ChampionUnit : UnitBase
 	// Fires a beam VFX at target with optional delay and hit callback.
 	public void FireBeamStrike(
 		UnitBase target,
-		string sfx,
+		string vfx,
 		float delay = 0f,
 		Action<UnitBase> onHit = null,
 		string sourceAttachment = "chest",
@@ -307,15 +307,27 @@ public partial class ChampionUnit : UnitBase
 		float duration = 0.5f,
 		Action<Node3D> configureScene = null)
 	{
-		if (target == null || !GodotObject.IsInstanceValid(target) || target.IsDead)
-			return;
 
 		void Fire()
 		{
-			if (!GodotObject.IsInstanceValid(this) || IsDead || !GodotObject.IsInstanceValid(target) || target.IsDead)
-				return;
+			if (!GodotObject.IsInstanceValid(this) || IsDead) return;
+			var resolvedTarget = target;
+			if (resolvedTarget == null || !GodotObject.IsInstanceValid(resolvedTarget) || resolvedTarget.IsDead
+				|| resolvedTarget.CurrentState != UnitState.OnField || resolvedTarget.BoardId != BoardId)
+			{
+				var targets = FindTargets(1, enemiesOnly: true);
+				resolvedTarget = targets.Count > 0 ? targets[0] : null;
+				if (resolvedTarget == null)
+				{
+					var nearest = CombatAI?.FindNearestEnemy();
+					if (nearest != null && GodotObject.IsInstanceValid(nearest) && !nearest.IsDead
+						&& nearest.CurrentState == UnitState.OnField && nearest.BoardId == BoardId)
+						resolvedTarget = nearest;
+				}
+			}
+			if (resolvedTarget == null) return;
 
-			var beam = SFX.FireBeam(this, target, sfx, duration, new SfxOptions
+			var beam = VFX.FireBeam(this, resolvedTarget, vfx, duration, new VfxOptions
 			{
 				SourceAttachment = sourceAttachment,
 				TargetAttachment = targetAttachment,
@@ -327,9 +339,9 @@ public partial class ChampionUnit : UnitBase
 			{
 				beam.HitUnit += (hitUnit, _) => onHit(hitUnit);
 			}
-			else if (beam == null && onHit != null && GodotObject.IsInstanceValid(target) && !target.IsDead)
+			else if (beam == null && onHit != null && GodotObject.IsInstanceValid(resolvedTarget) && !resolvedTarget.IsDead)
 			{
-				onHit(target);
+				onHit(resolvedTarget);
 			}
 		}
 

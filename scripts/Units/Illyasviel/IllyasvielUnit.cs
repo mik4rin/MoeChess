@@ -44,23 +44,24 @@ public partial class IllyasvielUnit : ChampionUnit
 		int missileCount = ByStar(2, 3, 4);
 		float missileDmg_Base = ByStar(50f, 100f, 175f);
 		float missileDmg_apScale = ByStar(0.50f, 1.00f, 1.50f) * AP;
-		float damagePerMissile = missileDmg_Base + missileDmg_apScale;
+		float dmgMultiplier = Stats?.dmg_multiplier ?? 1f;
+		float damagePerMissile = (missileDmg_Base + missileDmg_apScale) * dmgMultiplier;
 
 		LaunchMissileVolley(
 			ctx,
 			targetAttachment: "chest",
 			missileCount: missileCount,
 			damagePerMissile: damagePerMissile,
-			projectileSfx: "star_glow",
+			projectileVfx: "star_glow",
 			projectileColor: new Color("#ffdd44"),
 			projectileScale: new Vector3(0.65f, 0.65f, 0.65f),
-			trailSfx: "star_trail",
-			trailSfxColor: new Color("#ffdd44"),
-			trailSfxProfile: DefaultTrailProfile,
-			impactSfx: "star_explode",
+			trailVfx: "star_trail",
+			trailVfxColor: new Color("#ffdd44"),
+			trailVfxProfile: DefaultTrailProfile,
+			impactVfx: "star_explode",
 			impactColor: new Color("#ffdd44"),
 			impactAttachment: "chest",
-			impactSfxProfile: DefaultExplodeProfile,
+			impactVfxProfile: DefaultExplodeProfile,
 			starRayProfile: DefaultRayProfile,
 			speed: 18.0f,
 			arcHeight: 2.0f,
@@ -88,7 +89,7 @@ public class IllyasvielDefinition : UnitDefinition
 		AbilityId = IllyasvielAbility.AbilityId;
 		damage_point_ratio = 0.25f;
 		projectile_speed = 18.0f;
-		sfx_projectile = "proj_magic_sphere";
+		vfx_projectile = "proj_magic_sphere";
 
 		Animations = new UnitAnimations
 		{
@@ -123,22 +124,12 @@ public class IllyasvielAbility : UnitAbilityDefinition
 		int missileDmg_apScale = (int)(apRatio * (unit?.AP ?? 0f));
 
 		return formatted
+			.Replace("{damage_type}", "[color=#77c4ff]magic damage[/color]")
 			.Replace("{missile_count}", $"[color=#77c4ff]{missileCount_Total}[/color]")
 			.Replace("{main_damage}", $"[color=#77c4ff]{missileDmg_Base}[/color]")
 			.Replace("{apscale}", $"[color=#77c4ff]{missileDmg_apScale}[/color]")
-			.Replace("{base_dmg}", $"[color=#77c4ff]100/200/300[/color]")
+			.Replace("{base_dmg}", $"[color=#77c4ff]50/100/175[/color]")
 			.Replace("{ap_ratio}", $"[color=#77c4ff]50/100/150%[/color]");
-	}
-
-	public override float CalculateDamage(UnitBase caster)
-	{
-		int star = UnitBase.GetLevel(caster);
-		float baseDmg = UnitBase.ByStar(star, 50f, 100f, 175f);
-		float apRatio = UnitBase.ByStar(star, 0.80f, 1.0f, 1.25f);
-		float apBonus = (caster?.AP ?? 0f) * apRatio;
-
-		float total = baseDmg + apBonus;
-		return total * (caster?.Stats?.dmg_multiplier ?? 1.0f);
 	}
 
 	public IllyasvielAbility()
@@ -146,18 +137,9 @@ public class IllyasvielAbility : UnitAbilityDefinition
 		Id = AbilityId;
 		Name = "Starburst Missile";
 		Description = "Illya fires {missile_count} magic missiles to her targeted enemy, dealing {main_damage} + {apscale} {damage_type} each missile upon impact.\n\nBase Damage: {base_dmg}\nAP Ratio: {ap_ratio} of Ability Power";
-		TargetType = "targeted";
-		CanCrit = false;
+		RequiresTarget = true;
 		Range = 10;
 		CastTime = 0.55f;
-		IsDamagingAbility = false;
-		DamageType = DamageType.Magical;
-		BaseDamage = 0;
-		ScaleBaseDamageWithStar = false;
-		TargetLimit = 1;
-
 		Icon = "illya_icon.png";
-		ImpactDelay = 0.3f;
-		ImpactTrigger = "projectile_hit";
 	}
 }

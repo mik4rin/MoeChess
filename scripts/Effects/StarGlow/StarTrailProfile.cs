@@ -1,6 +1,6 @@
 using Godot;
 
-// Static configuration for the standalone trail-star SFX.
+// Static configuration for the standalone trail-star VFX.
 [GlobalClass]
 public partial class StarTrailProfile : Resource
 {

@@ -1,4 +1,5 @@
 using System;
+using MoeChess.Shards;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
@@ -877,10 +878,9 @@ namespace MoeChess.Network
 
 			int revision = ++player.BoardRevision;
 			ApplyBoardUpdate(playerId, revision, deployedJson, benchJson);
-			string authoritativeDeployedJson = stagedBoardLocked
-				? JsonSerializer.Serialize(player.DeployedUnits ?? new List<UnitPlacementData>())
-				: deployedJson;
-			RelayBoardUpdate(playerId, revision, authoritativeDeployedJson, benchJson);
+			string authoritativeDeployedJson = JsonSerializer.Serialize(player.DeployedUnits ?? new List<UnitPlacementData>());
+			string authoritativeBenchJson = JsonSerializer.Serialize(player.BenchUnits ?? new List<UnitPlacementData>());
+			RelayBoardUpdate(playerId, revision, authoritativeDeployedJson, authoritativeBenchJson);
 		}
 
 		[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -1019,13 +1019,15 @@ namespace MoeChess.Network
 
 			var p = PlayerManager.Instance?.GetPlayer(playerId);
 			int maxField = p?.MaxFieldUnits ?? p?.Level ?? 9;
-			if (deployed.Count > maxField) { error = $"field overflow: {deployed.Count} > {maxField}"; return false; }
+			int allowedField = GameActions.IsCombatOngoing(playerId) ? Math.Max(maxField, p?.DeployedUnits?.Count ?? maxField) : maxField;
+			if (deployed.Count > allowedField) { error = $"field overflow: {deployed.Count} > {allowedField}"; return false; }
 			if (bench.Count > 10) { error = "bench overflow"; return false; }
 
 			var hexes = new HashSet<Vector2I>();
 			foreach (var u in deployed)
 			{
 				if (u == null) { error = "null field unit"; return false; }
+				if (ItemAnvilDefinition.IsAnvil(u)) { error = "anvil cannot be deployed"; return false; }
 				if (u.StarLevel < 1 || u.StarLevel > 3) { error = "bad star"; return false; }
 				if (u.HexRow < 0 || u.HexRow > 3 || u.HexCol < 0 || u.HexCol > 8) { error = "bad hex"; return false; }
 				if (!hexes.Add(new Vector2I(u.HexRow, u.HexCol))) { error = "duplicate hex"; return false; }
@@ -1044,6 +1046,7 @@ namespace MoeChess.Network
 			foreach (var u in bench)
 			{
 				if (u == null) { error = "null bench unit"; return false; }
+				if (ItemAnvilDefinition.IsAnvil(u) && (u.StarLevel != 1 || u.Items?.Count > 0)) { error = "invalid anvil"; return false; }
 				if (u.StarLevel < 1 || u.StarLevel > 3) { error = "bad star"; return false; }
 				if (u.BenchSlot < 0 || u.BenchSlot > 9) { error = "bad bench slot"; return false; }
 				if (!slots.Add(u.BenchSlot)) { error = "duplicate bench slot"; return false; }
@@ -1169,7 +1172,7 @@ namespace MoeChess.Network
 			_sharedUnitPool.Clear();
 			foreach (var u in GameDatabase.Units.Values)
 			{
-				if (u == null || string.IsNullOrWhiteSpace(u.Name)) continue;
+				if (u == null || u.Cost <= 0 || string.IsNullOrWhiteSpace(u.Name)) continue;
 				int poolCount = u.Cost switch
 				{
 					1 => 29,
@@ -1427,18 +1430,10 @@ namespace MoeChess.Network
 			if (stagedLocked ? benchSlot < 0 : EconomyLocked()) return;
 			if (benchSlot < 0 && (hex.X < 0 || hex.Y < 0)) return;
 
-			UnitBase target = null;
-			foreach (var u in UnitBase.AllUnits)
-			{
-				if (u == null || !GodotObject.IsInstanceValid(u) || u.OwningPlayerNumber != playerId) continue;
-				if (benchSlot >= 0
-					? (u.CurrentState == UnitState.Benched && u.BenchSlotIndex == benchSlot)
-					: (u.CurrentState == UnitState.OnField && hex.X >= 0 && u.HexCoord == hex))
-				{
-					target = u;
-					break;
-				}
-			}
+			bool isVisiting = PlayerManager.Instance?.HasDeployedVisitorBench(playerId) == true;
+			UnitBase target = benchSlot >= 0
+				? UnitBase.FindBenchedUnit(playerId, benchSlot, isVisiting)
+				: UnitBase.FindFieldUnit(playerId, hex);
 			if (target == null) return;
 			GameActions.SellUnit(target);
 		}
@@ -1531,6 +1526,7 @@ namespace MoeChess.Network
 			public List<UnitPlacementData> DeployedUnits { get; set; } = new();
 			public List<UnitPlacementData> BenchUnits { get; set; } = new();
 			public List<int> ItemInventory { get; set; } = new();
+			public List<ShardSyncData> Shards { get; set; } = new();
 		}
 
 		public class MatchSyncData
@@ -1564,6 +1560,8 @@ namespace MoeChess.Network
 			public float StageTime { get; set; }
 			public bool StageBoardsRestored { get; set; }
 			public List<ItemDropData> ItemDrops { get; set; } = new();
+			public ItemAnvilOffer AnvilOffer { get; set; }
+			public ShardOffer ShardOffer { get; set; }
 			public List<MatchSyncData> Matches { get; set; } = new();
 			public List<PlayerSyncData> Players { get; set; } = new();
 		}
@@ -1593,7 +1591,9 @@ namespace MoeChess.Network
 				StagePhase = sim != null ? (int)sim.StagePhase : 0,
 				StageTime = sim?.StagePhaseTime ?? 0f,
 				StageBoardsRestored = sim?.IsStageBoardRestored ?? false,
-				ItemDrops = NeutralItemLoot.Instance?.Capture() ?? new()
+				ItemDrops = NeutralItemLoot.Instance?.Capture() ?? new(),
+				AnvilOffer = ItemAnvilService.Instance?.Capture(recipientPlayerId),
+				ShardOffer = ShardService.Instance?.Capture(recipientPlayerId)
 			};
 
 			// Matches
@@ -1653,10 +1653,9 @@ namespace MoeChess.Network
 						BenchUnits = (recipientPlayerId == 0 || recipientPlayerId == p || fullSync.StageLoopActive)
 							? (player.BenchUnits != null ? new List<UnitPlacementData>(player.BenchUnits) : new())
 							: new(),
-						// Item inventory is private: only the recipient gets their own items.
-						ItemInventory = (recipientPlayerId == 0 || recipientPlayerId == p)
-							? (player.ItemInventory != null ? new List<int>(player.ItemInventory) : new())
-							: new()
+						// Inventories are synchronized for read-only scouting views.
+						ItemInventory = player.ItemInventory != null ? new List<int>(player.ItemInventory) : new(),
+						Shards = player.Shards.Select(ShardSyncData.FromInstance).ToList()
 					});
 				}
 			}
@@ -1791,6 +1790,9 @@ namespace MoeChess.Network
 						if (sync.DeployedUnits != null) p.DeployedUnits = sync.DeployedUnits;
 						if (sync.BenchUnits != null) p.BenchUnits = sync.BenchUnits;
 						if (sync.ItemInventory != null) p.ItemInventory = new List<int>(sync.ItemInventory);
+						p.Shards = sync.Shards?.Select(s => s.ToInstance()).ToList() ?? new();
+						ShardService.Instance?.MarkTelemetryChanged();
+						pm.NotifyPlayerShardsUpdated(p.Id);
 					}
 				}
 
@@ -1903,6 +1905,8 @@ namespace MoeChess.Network
 				}
 
 				NeutralItemLoot.Instance?.Restore(fullSync.ItemDrops);
+				MoeChess.UI.ShopUI.Instance?.ShowAnvilOffer(fullSync.AnvilOffer);
+				ShardService.Instance?.NotifyLocalOfferFromNetwork(fullSync.ShardOffer);
 
 				// 8. Snapshot, Synergies, HealthBars, and UI signals
 				pm.TakeAllBoardSnapshots();

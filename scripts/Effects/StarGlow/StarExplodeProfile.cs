@@ -1,6 +1,6 @@
 using Godot;
 
-// Static configuration for the standalone explosion-star SFX.
+// Static configuration for the standalone explosion-star VFX.
 [GlobalClass]
 public partial class StarExplodeProfile : Resource
 {

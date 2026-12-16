@@ -30,6 +30,9 @@ public class SynergyStatus
 
 public static class SynergyManager
 {
+	private static readonly HashSet<string> _scratchUniqueNames = new(StringComparer.OrdinalIgnoreCase);
+	private static readonly Dictionary<string, int> _scratchEmblemCounts = new(StringComparer.OrdinalIgnoreCase);
+	private static readonly HashSet<string> _scratchUnitGranted = new(StringComparer.OrdinalIgnoreCase);
 	public static bool IsCombatLocked { get; private set; } = false;
 	private static readonly Dictionary<int, List<SynergyStatus>> _combatLockedStatuses = new();
 
@@ -51,8 +54,6 @@ public static class SynergyManager
 		int boardId = unit.BoardId > 0 ? unit.BoardId : playerId;
 		UnitBase.UpdateStrongestUnitsForPlayer(boardId, playerId, unit.UnitName);
 
-		if (!unit.HasAnySynergies) return;
-
 		MarkDirty(playerId);
 
 		int activeScoutedId = PlayerManager.Instance?.CurrentScoutedPlayerId ?? 1;
@@ -62,11 +63,27 @@ public static class SynergyManager
 		}
 	}
 
+	public static void OnUnitEquipmentChanged(UnitBase unit)
+	{
+		if (unit == null || !GodotObject.IsInstanceValid(unit) || unit.CurrentState != UnitState.OnField) return;
+		int playerId = unit.OwningPlayerNumber;
+		int boardId = unit.BoardId > 0 ? unit.BoardId : playerId;
+		UnitBase.UpdateStrongestUnitsForPlayer(boardId, playerId, unit.UnitName);
+		MarkDirty(playerId);
+		int activeScoutedId = PlayerManager.Instance?.CurrentScoutedPlayerId ?? 1;
+		if (playerId == activeScoutedId || playerId <= 0)
+			SynergyUI.Instance?.UpdateSynergies();
+	}
+
 	public static void LockCombatSynergies(bool applyEffects = true)
 	{
 		if (IsCombatLocked)
 		{
-			if (applyEffects) SynergyEffects.OnCombatStart(_combatLockedStatuses);
+			if (applyEffects)
+			{
+				SynergyEffects.OnCombatStart(_combatLockedStatuses);
+				MoeChess.Shards.ShardService.Instance?.OnCombatStart();
+			}
 			return;
 		}
 		IsCombatLocked = true;
@@ -88,7 +105,11 @@ public static class SynergyManager
 			_combatLockedStatuses[p] = cloned;
 		}
 
-		if (applyEffects) SynergyEffects.OnCombatStart(_combatLockedStatuses);
+		if (applyEffects)
+		{
+			SynergyEffects.OnCombatStart(_combatLockedStatuses);
+			MoeChess.Shards.ShardService.Instance?.OnCombatStart();
+		}
 	}
 
 	public static void UnlockCombatSynergies()
@@ -96,6 +117,7 @@ public static class SynergyManager
 		IsCombatLocked = false;
 		_combatLockedStatuses.Clear();
 		SynergyEffects.OnCombatEnd();
+		MoeChess.Shards.ShardService.Instance?.OnCombatEnd();
 		MarkDirty();
 	}
 
@@ -133,6 +155,20 @@ public static class SynergyManager
 		return CalculateRaw(units, activePlayer);
 	}
 
+	private static bool NaturalUnitHasSynergy(UnitBase unit, string synergyId)
+	{
+		foreach (string origin in unit.Stats.unit_origins ?? Array.Empty<string>())
+			if (SynergyTable.NormalizeId(origin) == synergyId) return true;
+		foreach (string trait in unit.Stats.unit_traits ?? Array.Empty<string>())
+			if (SynergyTable.NormalizeId(trait) == synergyId) return true;
+		var def = SynergyTable.Get(synergyId);
+		string canonical = UnitRegistry.Get(unit.UnitName)?.Name;
+		foreach (string name in def?.Units ?? Array.Empty<string>())
+			if (string.Equals(name, unit.UnitName, StringComparison.OrdinalIgnoreCase) ||
+				(!string.IsNullOrEmpty(canonical) && string.Equals(name, canonical, StringComparison.OrdinalIgnoreCase))) return true;
+		return false;
+	}
+
 	private static List<SynergyStatus> CalculateRaw(IEnumerable<UnitBase> units, int activePlayer)
 	{
 		if (!_playerCaches.TryGetValue(activePlayer, out var pCache))
@@ -142,7 +178,9 @@ public static class SynergyManager
 		}
 
 		// Count only UNIQUE champion units on hexes
-		var uniqueFieldUnitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		_scratchUniqueNames.Clear();
+		_scratchEmblemCounts.Clear();
+		int sig = 17;
 
 		if (units != null)
 		{
@@ -155,24 +193,40 @@ public static class SynergyManager
 
 					if (matches && u.CurrentState == UnitState.OnField)
 					{
+						bool clearedGranted = false;
+						for (int i = 0; i < u.Stats.items.Length; i++)
+						{
+							string synergy = GameDatabase.GetItem(u.Stats.items[i])?.GrantsSynergy;
+							if (string.IsNullOrWhiteSpace(synergy)) continue;
+							if (!clearedGranted)
+							{
+								_scratchUnitGranted.Clear();
+								clearedGranted = true;
+							}
+							string synId = SynergyTable.NormalizeId(synergy);
+							sig = unchecked(sig + StringComparer.OrdinalIgnoreCase.GetHashCode(synId));
+							if (_scratchUnitGranted.Add(synId) && !NaturalUnitHasSynergy(u, synId))
+								_scratchEmblemCounts[synId] = _scratchEmblemCounts.GetValueOrDefault(synId) + 1;
+						}
 						// Ignore units with no traits or origins (e.g. Target Dummy)
 						if (u.HasAnySynergies)
 						{
 							string canonical = UnitRegistry.Get(u.UnitName)?.Name;
 							if (!string.IsNullOrEmpty(canonical))
 							{
-								uniqueFieldUnitNames.Add(canonical);
+								_scratchUniqueNames.Add(canonical);
 							}
-							uniqueFieldUnitNames.Add(u.UnitName);
+							_scratchUniqueNames.Add(u.UnitName);
 						}
 					}
 				}
 			}
 		}
 
-		// Compute lightweight order-independent signature hash (0 allocations)
-		int sig = 17;
-		foreach (var name in uniqueFieldUnitNames)
+		// Include natural membership and emblem counts in the signature.
+		foreach (var entry in _scratchEmblemCounts)
+			sig = unchecked(sig + StringComparer.OrdinalIgnoreCase.GetHashCode(entry.Key) * entry.Value);
+		foreach (var name in _scratchUniqueNames)
 		{
 			sig ^= StringComparer.OrdinalIgnoreCase.GetHashCode(name) + 0x517cc1b7;
 		}
@@ -192,7 +246,7 @@ public static class SynergyManager
 
 			foreach (var unitName in def.Units)
 			{
-				if (uniqueFieldUnitNames.Contains(unitName))
+				if (_scratchUniqueNames.Contains(unitName))
 				{
 					active.Add(unitName);
 				}
@@ -202,7 +256,7 @@ public static class SynergyManager
 				}
 			}
 
-			int count = active.Count;
+			int count = active.Count + _scratchEmblemCounts.GetValueOrDefault(def.Id);
 			int tier = def.GetActiveTier(count);
 			int nextBp = def.GetNextBreakpoint(count);
 
@@ -219,19 +273,23 @@ public static class SynergyManager
 		}
 
 		// Sort by active, tier, count, origin-first, then name.
-		var sorted = statuses
-			.OrderByDescending(s => s.IsActive)
-			.ThenByDescending(s => s.ActiveTier)
-			.ThenByDescending(s => s.CurrentOnHexCount)
-			.ThenBy(s => s.Definition.Type == SynergyType.Origin ? 0 : 1)
-			.ThenBy(s => s.Definition.Name)
-			.ToList();
+		statuses.Sort((a, b) =>
+		{
+			int comparison = b.IsActive.CompareTo(a.IsActive);
+			if (comparison != 0) return comparison;
+			comparison = b.ActiveTier.CompareTo(a.ActiveTier);
+			if (comparison != 0) return comparison;
+			comparison = b.CurrentOnHexCount.CompareTo(a.CurrentOnHexCount);
+			if (comparison != 0) return comparison;
+			comparison = (a.Definition.Type == SynergyType.Origin ? 0 : 1).CompareTo(b.Definition.Type == SynergyType.Origin ? 0 : 1);
+			return comparison != 0 ? comparison : string.Compare(a.Definition.Name, b.Definition.Name, StringComparison.Ordinal);
+		});
 
 		pCache.UnitSignatureHash = sig;
 		pCache.IsDirty = false;
-		pCache.Statuses = sorted;
+		pCache.Statuses = statuses;
 
-		return sorted;
+		return statuses;
 	}
 
 	// Global query functions for game logic, AI, abilities, and combat

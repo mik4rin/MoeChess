@@ -12,8 +12,9 @@ public partial class BeamEffect3D : SpecialEffect
 	[Export] public string Variant { get; set; } = "blue"; // "blue" or "violet"
 	public bool IsHeadlessProxy { get; set; } = false;
 	protected override bool HandlesOwnHitDetection => true;
+	protected override bool UsesFixedSimulationClock => true;
 
-	public override SfxWorldBox GetWorldHitbox()
+	public override VfxWorldBox GetWorldHitbox()
 	{
 		Vector3 delta = TargetPos - SourcePos;
 		float len = delta.Length();
@@ -21,9 +22,9 @@ public partial class BeamEffect3D : SpecialEffect
 		Vector3 fwd = len > 0.001f ? delta / len : Vector3.Forward;
 		Vector3 up = Mathf.Abs(fwd.Dot(Vector3.Up)) > 0.99f ? Vector3.Forward : Vector3.Up;
 		Basis basis = Basis.LookingAt(fwd, up);
-		SfxHitbox eff = GetEffectiveHitbox();
+		VfxHitbox eff = GetEffectiveHitbox();
 		float radius = Mathf.Max(eff.HalfWidth, eff.HalfHeight);
-		return new SfxWorldBox
+		return new VfxWorldBox
 		{
 			Center = mid,
 			AxisX = basis.X.Normalized(),
@@ -117,11 +118,7 @@ public partial class BeamEffect3D : SpecialEffect
 	private static int[] _staticIndices;
 	private static Material _cachedBeamMat;
 
-	private readonly Vector3[] _instanceVerts = new Vector3[TotalVerts];
-	private Godot.Collections.Array _instanceArrays;
-	private float _lastTail = -999f;
-	private float _lastHead = -999f;
-	private float _lastDist = -999f;
+	private static ArrayMesh _capsuleMesh;
 
 	public override string GetPoolKey() => IsHeadlessProxy ? "headless_2d" : Variant;
 
@@ -132,9 +129,7 @@ public partial class BeamEffect3D : SpecialEffect
 		Visible = false;
 		_hasHitTarget = false;
 		_isHoldScheduled = false;
-		_lastTail = -999f;
-		_lastHead = -999f;
-		_lastDist = -999f;
+		CancelPendingFinish();
 		SourceOffset = Vector3.Zero;
 		TransitionType = "fade";
 		TransitionDuration = 0.25f;
@@ -151,7 +146,6 @@ public partial class BeamEffect3D : SpecialEffect
 		{
 			_headlessQuad.Visible = false;
 		}
-		_beamMesh?.ClearSurfaces();
 	}
 
 	public override void ApplyColor(Color color)
@@ -213,12 +207,12 @@ public partial class BeamEffect3D : SpecialEffect
 	public override void _EnterTree()
 	{
 		base._EnterTree();
-		SfxSimulationManager.RegisterBeam(this);
+		VfxSimulationManager.RegisterBeam(this);
 	}
 
 	public override void _ExitTree()
 	{
-		SfxSimulationManager.UnregisterBeam(this);
+		VfxSimulationManager.UnregisterBeam(this);
 		base._ExitTree();
 	}
 
@@ -228,27 +222,17 @@ public partial class BeamEffect3D : SpecialEffect
 		if (_isEnding || IsFinished) return;
 		_elapsed += dt;
 
-		Vector3 logicalSrc = SourceNode is UnitBase sU && GodotObject.IsInstanceValid(sU)
-			? (sU.IsInsideTree() ? sU.GlobalPosition : sU.Position) + Vector3.Up
+		Vector3 logicalSrc = SourceNode is UnitBase sU && GodotObject.IsInstanceValid(sU) && !sU.IsQueuedForDeletion() && !sU.IsDead
+			? LogicalAttachment(sU, SourceAttachment) + SourceOffset
 			: SourcePos;
-		Vector3 logicalTgt = TargetNode is UnitBase tU && GodotObject.IsInstanceValid(tU)
-			? (tU.IsInsideTree() ? tU.GlobalPosition : tU.Position) + Vector3.Up
+		Vector3 logicalTgt = TargetNode is UnitBase tU && GodotObject.IsInstanceValid(tU) && !tU.IsQueuedForDeletion() && !tU.IsDead
+			? LogicalAttachment(tU, TargetAttachment) + Offset
 			: TargetPos;
-
-		if (SourceNode is UnitBase srcUnit && GodotObject.IsInstanceValid(srcUnit) && srcUnit.Stats?.IsDead == true)
-		{
-			EndEffect(immediate: false);
-			return;
-		}
-		if (TargetNode is UnitBase tgtUnit && GodotObject.IsInstanceValid(tgtUnit) && tgtUnit.Stats?.IsDead == true)
-		{
-			EndEffect(immediate: false);
-			return;
-		}
 
 		float dist = Mathf.Max(0.5f, (logicalTgt - logicalSrc).Length());
 		float speed = ProjectileSpeed > 0.001f ? ProjectileSpeed : (BeamSpeed > 0.001f ? BeamSpeed : 35.0f);
 		float travelTime = Mathf.Max(0.001f, dist / speed);
+		ResolveTailStart(travelTime, updateDuration: true);
 
 		if (!_hasHitTarget && _elapsed >= travelTime)
 		{
@@ -264,7 +248,7 @@ public partial class BeamEffect3D : SpecialEffect
 
 	protected override void OnPovTierApplied(PovVisibilityTier tier)
 	{
-		if (SfxSimulationManager.IsSimulationActive && !_isEnding && !IsPooled)
+		if (VfxSimulationManager.IsSimulationActive && !_isEnding && !IsPooled)
 		{
 			SetProcess(tier != PovVisibilityTier.Culled);
 		}
@@ -272,7 +256,17 @@ public partial class BeamEffect3D : SpecialEffect
 
 	public override void _Process(double delta)
 	{
-		if (SfxSimulationManager.IsSimulationActive)
+		if (HasPendingFinish)
+		{
+			if (!VfxSimulationManager.IsSimulationActive) AdvancePendingFinish((float)delta);
+			if (!_isEnding && CurrentPovTier != PovVisibilityTier.Culled)
+			{
+				UpdateEffect((float)delta);
+				if (!_isNoneTransition) ApplyTransition(CalculateTransitionFactor());
+			}
+			return;
+		}
+		if (VfxSimulationManager.IsSimulationActive)
 		{
 			if (CurrentPovTier == PovVisibilityTier.Culled)
 			{
@@ -376,7 +370,27 @@ public partial class BeamEffect3D : SpecialEffect
 			_shaderMaterial = (ShaderMaterial)sm.Duplicate();
 		}
 
-		_beamMesh = new ArrayMesh();
+		if (_capsuleMesh == null)
+		{
+			var vertices = new Vector3[TotalVerts];
+			int index = 0;
+			for (int ring = 0; ring < Rings; ring++)
+				for (int segment = 0; segment <= RadialSegments; segment++)
+				{
+					float angle = segment == RadialSegments ? 0f : Mathf.Tau * segment / RadialSegments;
+					vertices[index++] = new Vector3(Mathf.Cos(angle) * StaticRingR[ring], Mathf.Sin(angle) * StaticRingR[ring], -StaticRingU[ring]);
+				}
+			var arrays = new Godot.Collections.Array();
+			arrays.Resize((int)Mesh.ArrayType.Max);
+			arrays[(int)Mesh.ArrayType.Vertex] = vertices;
+			arrays[(int)Mesh.ArrayType.Normal] = _staticNormals;
+			arrays[(int)Mesh.ArrayType.TexUV] = _staticUvs;
+			arrays[(int)Mesh.ArrayType.Index] = _staticIndices;
+			_capsuleMesh = new ArrayMesh();
+			_capsuleMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+		}
+		_beamMesh = _capsuleMesh;
+		_shaderMaterial?.SetShaderParameter("procedural_capsule", true);
 		_beamInstance = new MeshInstance3D
 		{
 			Mesh = _beamMesh,
@@ -389,40 +403,25 @@ public partial class BeamEffect3D : SpecialEffect
 			ApplyLayerOrder(_beamInstance, _layerOrder);
 		}
 
-		_instanceArrays = new Godot.Collections.Array();
-		_instanceArrays.Resize((int)Mesh.ArrayType.Max);
-		_instanceArrays[(int)Mesh.ArrayType.Normal] = _staticNormals;
-		_instanceArrays[(int)Mesh.ArrayType.TexUV] = _staticUvs;
-		_instanceArrays[(int)Mesh.ArrayType.Index] = _staticIndices;
 	}
 
 	private void UpdateBeamTransform()
 	{
 		// 1. Resolve World Positions
-		if (SourceNode is UnitBase srcUnit && GodotObject.IsInstanceValid(srcUnit) && !srcUnit.IsQueuedForDeletion())
+		if (SourceNode is UnitBase srcUnit && GodotObject.IsInstanceValid(srcUnit) && !srcUnit.IsQueuedForDeletion() && !srcUnit.IsDead)
 		{
-			if (srcUnit.Stats != null && srcUnit.Stats.IsDead)
-			{
-				if (!_isEnding) EndEffect(immediate: false);
-				return;
-			}
 			SourcePos = srcUnit.GetAttachmentWorldPosition(SourceAttachment) + SourceOffset;
 		}
-		else if (SourceNode != null && GodotObject.IsInstanceValid(SourceNode) && !SourceNode.IsQueuedForDeletion())
+		else if (SourceNode is not UnitBase && SourceNode != null && GodotObject.IsInstanceValid(SourceNode) && !SourceNode.IsQueuedForDeletion())
 		{
 			SourcePos = (SourceNode.IsInsideTree() ? SourceNode.GlobalPosition : SourceNode.Position) + SourceOffset;
 		}
 
-		if (TargetNode is UnitBase tgtUnit && GodotObject.IsInstanceValid(tgtUnit) && !tgtUnit.IsQueuedForDeletion())
+		if (TargetNode is UnitBase tgtUnit && GodotObject.IsInstanceValid(tgtUnit) && !tgtUnit.IsQueuedForDeletion() && !tgtUnit.IsDead)
 		{
-			if (tgtUnit.Stats != null && tgtUnit.Stats.IsDead)
-			{
-				if (!_isEnding) EndEffect(immediate: false);
-				return;
-			}
 			TargetPos = tgtUnit.GetAttachmentWorldPosition(TargetAttachment) + Offset;
 		}
-		else if (TargetNode != null && GodotObject.IsInstanceValid(TargetNode) && !TargetNode.IsQueuedForDeletion())
+		else if (TargetNode is not UnitBase && TargetNode != null && GodotObject.IsInstanceValid(TargetNode) && !TargetNode.IsQueuedForDeletion())
 		{
 			TargetPos = (TargetNode.IsInsideTree() ? TargetNode.GlobalPosition : TargetNode.Position) + Offset;
 		}
@@ -462,17 +461,7 @@ public partial class BeamEffect3D : SpecialEffect
 		float headTravelTime = travelTime;
 		float tailTravelTime = travelTime;
 
-		float tailStartTime;
-		if (Duration > headTravelTime + tailTravelTime)
-		{
-			tailStartTime = Duration - tailTravelTime;
-		}
-		else
-		{
-			float minHold = Mathf.Max(0.05f, Duration > 0.05f ? Duration * 0.15f : 0.05f);
-			tailStartTime = headTravelTime + minHold;
-			Duration = tailStartTime + tailTravelTime;
-		}
+		float tailStartTime = ResolveTailStart(travelTime, updateDuration: !VfxSimulationManager.IsSimulationActive);
 
 		float pHead = 0f;
 		float pTail = 0f;
@@ -489,7 +478,7 @@ public partial class BeamEffect3D : SpecialEffect
 			// Phase 2 (Hold): Beam holds full connection
 			pHead = totalDist;
 			pTail = 0f;
-			if (!SfxSimulationManager.IsSimulationActive && !_hasHitTarget)
+			if (!VfxSimulationManager.IsSimulationActive && !_hasHitTarget)
 			{
 				_hasHitTarget = true;
 				InvokeHitTarget(TargetNode);
@@ -500,7 +489,7 @@ public partial class BeamEffect3D : SpecialEffect
 			// Phase 3 (Closing): Tail travels from source to target smoothly at monitor FPS
 			pHead = totalDist;
 			pTail = Mathf.Clamp((visElapsed - tailStartTime) * speed, 0f, totalDist);
-			if (!SfxSimulationManager.IsSimulationActive && !_hasHitTarget)
+			if (!VfxSimulationManager.IsSimulationActive && !_hasHitTarget)
 			{
 				_hasHitTarget = true;
 				InvokeHitTarget(TargetNode);
@@ -511,7 +500,7 @@ public partial class BeamEffect3D : SpecialEffect
 			// Phase 4 (Finished): Tail reached target at projectile speed
 			pHead = totalDist;
 			pTail = totalDist;
-			if (!SfxSimulationManager.IsSimulationActive)
+			if (!VfxSimulationManager.IsSimulationActive)
 			{
 				if (!_hasHitTarget)
 				{
@@ -550,70 +539,18 @@ public partial class BeamEffect3D : SpecialEffect
 
 		if (_beamInstance != null) _beamInstance.Visible = true;
 
-		// 3. Rebuild Procedural Capsule Geometry
-		RebuildCapsuleGeometry(pTail, pHead, currentLength);
+		// Update the reusable capsule through per-effect shader parameters.
+		UpdateCapsuleGeometry(pTail, pHead, currentLength);
 	}
 
-	private void RebuildCapsuleGeometry(float pTail, float pHead, float length)
+	private void UpdateCapsuleGeometry(float pTail, float pHead, float length)
 	{
-		if (_beamMesh == null || _staticIndices == null || _instanceArrays == null) return;
-
-		// Skip rebuild when head, tail, and length are unchanged
-		if (Mathf.Abs(pTail - _lastTail) < 0.002f && Mathf.Abs(pHead - _lastHead) < 0.002f && Mathf.Abs(length - _lastDist) < 0.002f)
-		{
-			return;
-		}
-		_lastTail = pTail;
-		_lastHead = pHead;
-		_lastDist = length;
-
-		float baseRadius = 0.16f;
-		float radiusX = baseRadius * Mathf.Max(0.05f, BeamScale3D.Y);
-		float radiusY = baseRadius * Mathf.Max(0.05f, BeamScale3D.Z);
-		float maxR = Mathf.Max(radiusX, radiusY);
-		float rCap = Mathf.Min(0.35f * length, maxR);
-
-		// Z coordinates along Godot's forward (-Z) axis
-		float zTail = -pTail;
-		float zHead = -pHead;
-
-		float ringZ0 = zTail;
-		float ringZ1 = zTail - rCap * 0.5f;
-		float ringZ2 = zTail - rCap;
-		float ringZ3 = zHead + rCap;
-		float ringZ4 = zHead + rCap * 0.5f;
-		float ringZ5 = zHead;
-
-		int vIdx = 0;
-		for (int r = 0; r < Rings; r++)
-		{
-			float z = r switch
-			{
-				0 => ringZ0,
-				1 => ringZ1,
-				2 => ringZ2,
-				3 => ringZ3,
-				4 => ringZ4,
-				_ => ringZ5
-			};
-			float rScale = StaticRingR[r];
-
-			for (int s = 0; s <= RadialSegments; s++)
-			{
-				float theta = (s == RadialSegments) ? 0f : (Mathf.Tau * s / RadialSegments);
-				float cosT = Mathf.Cos(theta);
-				float sinT = Mathf.Sin(theta);
-
-				float vx = cosT * radiusX * rScale;
-				float vy = sinT * radiusY * rScale;
-				_instanceVerts[vIdx++] = new Vector3(vx, vy, z);
-			}
-		}
-
-		_instanceArrays[(int)Mesh.ArrayType.Vertex] = _instanceVerts;
-
-		_beamMesh.ClearSurfaces();
-		_beamMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _instanceArrays);
+		if (_beamInstance == null || _shaderMaterial == null) return;
+		float radiusX = 0.16f * Mathf.Max(0.05f, BeamScale3D.Y);
+		float radiusY = 0.16f * Mathf.Max(0.05f, BeamScale3D.Z);
+		// Radius can change independently of head/tail during an effect.
+		_shaderMaterial.SetShaderParameter("beam_geometry", new Vector4(pTail, pHead, radiusX, radiusY));
+		_beamInstance.CustomAabb = new Aabb(new Vector3(-radiusX, -radiusY, -pHead), new Vector3(radiusX * 2f, radiusY * 2f, length));
 	}
 
 	protected override void ApplyTransition(float factor)
@@ -626,11 +563,54 @@ public partial class BeamEffect3D : SpecialEffect
 	}
 
 	private bool _isHoldScheduled = false;
+	private float _finishDelay;
+	private System.Action _delayedFinish;
+	internal bool HasPendingFinish => _delayedFinish != null;
+
+	protected void CancelPendingFinish()
+	{
+		_delayedFinish = null;
+		_finishDelay = 0f;
+	}
+
+	protected void DelayFinish(float seconds, System.Action callback)
+	{
+		_finishDelay = seconds;
+		_delayedFinish = callback;
+		SetProcess(true);
+		VfxSimulationManager.RegisterBeam(this);
+	}
+
+	internal bool AdvancePendingFinish(float dt)
+	{
+		if (_delayedFinish == null) return false;
+		_finishDelay -= dt;
+		if (_finishDelay <= 0f)
+		{
+			var callback = _delayedFinish;
+			_delayedFinish = null;
+			callback();
+		}
+		return true;
+	}
+
+	protected static Vector3 LogicalAttachment(UnitBase unit, string attachment) =>
+		unit.GetAttachmentWorldPosition(attachment) + (unit.IsInsideTree() ? unit.GlobalPosition - unit.GetVisualWorldPosition() : Vector3.Zero);
+
+	private float ResolveTailStart(float travelTime, bool updateDuration)
+	{
+		if (PreviewBoardId > 0 && NoDuration) return float.PositiveInfinity;
+		if (Duration > travelTime * 2f) return Duration - travelTime;
+		float tailStart = travelTime + Mathf.Max(0.05f, Duration > 0.05f ? Duration * 0.15f : 0.05f);
+		if (updateDuration) Duration = tailStart + travelTime;
+		return tailStart;
+	}
 
 	public override void EndEffect(bool immediate = false)
 	{
-		SfxSimulationManager.UnregisterBeam(this);
+		if (immediate) { CancelPendingFinish(); _isHoldScheduled = false; }
 		if (_isEnding || _isHoldScheduled) return;
+		VfxSimulationManager.UnregisterBeam(this);
 		if (IsHeadlessProxy)
 		{
 			if (!immediate && !_hasHitTarget)
@@ -645,14 +625,11 @@ public partial class BeamEffect3D : SpecialEffect
 		{
 			_isHoldScheduled = true;
 			float remaining = 0.22f - _elapsed;
-			GetTree()?.CreateTimer(remaining).Connect(SceneTreeTimer.SignalName.Timeout, Callable.From(() =>
+			DelayFinish(remaining, () =>
 			{
 				_isHoldScheduled = false;
-				if (GodotObject.IsInstanceValid(this) && !_isEnding)
-				{
-					base.EndEffect(immediate: false);
-				}
-			}));
+				if (GodotObject.IsInstanceValid(this) && !_isEnding) base.EndEffect(immediate: false);
+			});
 			return;
 		}
 		base.EndEffect(immediate);

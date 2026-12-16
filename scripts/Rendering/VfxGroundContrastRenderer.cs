@@ -133,18 +133,18 @@ public partial class VfxGroundContrastRenderer : Node3D
 			float height = Mathf.Max(0.0f, pos.Y - (floorY - FloorLiftY));
 			if (height > 5.5f) continue;
 
-			SfxHitbox hb = fx.GetEffectiveHitbox();
+			VfxHitbox hb = fx.GetEffectiveHitbox();
 			float baseR = Mathf.Clamp(Mathf.Max(hb.HalfWidth, hb.HalfLength), 0.55f, 2.8f);
 			float heightFade = Mathf.Exp(-height * 0.32f) * visAlpha;
 			if (heightFade <= 0.02f) continue;
 
 			float darkBacking;
 			Color spillCol;
-			if (fx is AuraEffect aura)
+			if (fx is SceneEffect sceneFx)
 			{
-				baseR = Mathf.Clamp(Mathf.Max(baseR, aura.Radius * 1.15f), 1.05f, 2.6f);
+				baseR = Mathf.Clamp(Mathf.Max(baseR, sceneFx.Radius * 1.15f), 1.05f, 2.6f);
 				darkBacking = 0.34f * heightFade;
-				spillCol = new Color(aura.AuraColor.R, aura.AuraColor.G, aura.AuraColor.B, 0.16f * heightFade);
+				spillCol = new Color(sceneFx.TintColor.R, sceneFx.TintColor.G, sceneFx.TintColor.B, 0.16f * heightFade);
 			}
 			else if (fx is ProjectileEffect proj)
 			{

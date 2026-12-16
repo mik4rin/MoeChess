@@ -26,21 +26,42 @@ namespace MoeChess.UI
 	public partial class ShopUI : CanvasLayer
 	{
 		public static ShopUI Instance { get; private set; }
+		public bool BlocksItemPreview(Vector2 position) => Visible && _shopContainer?.IsVisibleInTree() == true && _shopContainer.GetGlobalRect().HasPoint(position);
 
 		// Dark neutral palette (slate / steel charcoal)
 		private static readonly Color NeutralBorderColor = new Color(0.18f, 0.24f, 0.32f, 1.0f);
 		private static readonly Color NeutralDarkBg = new Color(0.04f, 0.05f, 0.08f, 0.98f);
 		private static readonly Color NeutralPanelBg = new Color(0.05f, 0.07f, 0.11f, 0.98f);
 
+		private sealed class AnvilChoiceView
+		{
+			public PanelContainer Card;
+			public TextureRect Icon;
+			public int ItemId;
+		}
+
 		// UI Container Nodes
 		private Control _rootControl;
+		private PanelContainer _warningBanner;
+		private Label _warningLabel;
+		private float _warningTimer;
 		private VBoxContainer _shopContainer;
 		private HBoxContainer _topTabsHBox;
 		private PanelContainer _mainTrayPanel;
+		private HBoxContainer _shopBodyHBox;
+		private VBoxContainer _anvilSelectorVBox;
+		private ProgressBar _anvilTimerBar;
+		private StyleBoxFlat _anvilTimerFillStyle;
+		private readonly AnvilChoiceView[] _anvilChoices = new AnvilChoiceView[ItemAnvilService.ChoiceCount];
+		private ItemAnvilOffer _activeAnvilOffer;
+		private ulong _anvilOfferStartMsec;
+		private double _anvilInitialRemaining;
+		private bool _anvilChoiceSubmitted;
 		private PanelContainer _sellOverlayPanel;
 		private Label _lblSellText;
 		private HBoxContainer _cardsHBox;
 		private bool _isOpen = true;
+		public bool HasActiveAnvilOffer => _activeAnvilOffer != null;
 
 		// Top Status Bar Widgets
 		private Label _lblLevel;
@@ -82,6 +103,31 @@ namespace MoeChess.UI
 		private bool _isDragActive = false;
 		private bool _hasDraggedOutside = false;
 		private PanelContainer _dragGhostCard;
+		private CanvasLayer _cardHoldLayer;
+		private Control _cardHoldShield;
+		public bool IsHoldingCard => _activeDragSlot >= 0;
+
+		private void CancelCardHold()
+		{
+			int slot = _activeDragSlot;
+			_activeDragSlot = -1;
+			_isDragActive = false;
+			_hasDraggedOutside = false;
+			_cardHoldShield?.Hide();
+			SynergyUI.Instance?.SetShopInteraction(false);
+			if (slot >= 0 && slot < _cardPanels.Length && GodotObject.IsInstanceValid(_cardPanels[slot]))
+			{
+				_cardPanels[slot].Modulate = Colors.White;
+				OnCardHover(slot, false);
+			}
+			HideDragGhost();
+			if (!HasActiveAnvilOffer && _warningTimer <= 0f) SetProcess(false);
+		}
+
+		public override void _Notification(int what)
+		{
+			if (what == NotificationApplicationFocusOut && IsHoldingCard) CancelCardHold();
+		}
 		private TextureRect _ghostArtwork;
 		private VBoxContainer _ghostTraitsVBox;
 		private Label _ghostNameLabel;
@@ -202,11 +248,12 @@ namespace MoeChess.UI
 			// Generate initial shop offerings
 			RerollShop(free: true);
 			RefreshEconomyState();
-			SetProcess(false);
+			if (_warningTimer <= 0f) SetProcess(false);
 		}
 
 		public override void _ExitTree()
 		{
+			if (IsHoldingCard) CancelCardHold();
 			if (PlayerManager.Instance != null)
 			{
 				PlayerManager.Instance.PlayersUpdated -= RefreshEconomyState;
@@ -219,12 +266,27 @@ namespace MoeChess.UI
 			base._ExitTree();
 		}
 
+		public void ShowWarning(string message, float duration = 5f)
+		{
+			_warningLabel.Text = message;
+			_warningBanner.Show();
+			_warningTimer = Mathf.Max(1f, duration);
+			SetProcess(true);
+		}
+
 		public override void _Process(double delta)
 		{
 			base._Process(delta);
+			if (_warningTimer > 0f)
+			{
+				_warningTimer -= (float)delta;
+				if (_warningTimer <= 0f) _warningBanner.Hide();
+			}
+			if (!Visible || !_rootControl.IsVisibleInTree()) { if (IsHoldingCard) CancelCardHold(); return; }
+			if (_activeAnvilOffer != null) UpdateAnvilTimerDisplay();
 			if (!_isDragActive || _dragGhostCard == null || !_dragGhostCard.Visible)
 			{
-				SetProcess(false);
+				if (!IsHoldingCard && !HasActiveAnvilOffer && _warningTimer <= 0f) SetProcess(false);
 				return;
 			}
 			var mousePos = GetViewport()?.GetMousePosition() ?? Vector2.Zero;
@@ -234,6 +296,7 @@ namespace MoeChess.UI
 		public override void _Input(InputEvent @event)
 		{
 			if (!Visible) return;
+			bool heldMouse = IsHoldingCard && @event is InputEventMouse;
 			if (@event is InputEventMouseMotion mm && _activeDragSlot >= 0)
 			{
 				float dist = mm.GlobalPosition.DistanceTo(_dragStartPos);
@@ -260,26 +323,17 @@ namespace MoeChess.UI
 					int slot = _activeDragSlot;
 					bool wasDragging = _isDragActive;
 					bool releasedOutside = !IsPointInsideShop(mb.GlobalPosition);
-					float dist = mb.GlobalPosition.DistanceTo(_dragStartPos);
-
-					_activeDragSlot = -1;
-					_isDragActive = false;
-					_hasDraggedOutside = false;
-					HideDragGhost();
-
-					if (slot >= 0 && slot < _cardPanels.Length && _cardPanels[slot] != null)
-					{
-						_cardPanels[slot].Modulate = Colors.White;
-					}
-
-					// Direct click (short distance) OR Dragged outside shop -> BUY!
-					if (!wasDragging || dist < 10f || releasedOutside)
+					CancelCardHold();
+					if (!wasDragging || releasedOutside)
 					{
 						TryBuySlot(slot);
 					}
 				}
 			}
 
+			if (heldMouse) { GetViewport().SetInputAsHandled(); return; }
+			if (HasActiveAnvilOffer) return;
+			if (MoeChess.Shards.ShardUI.Instance?.IsSelectionOverlayOpen == true) return;
 			if (@event is not InputEventKey key || !key.Pressed || key.Echo)
 				return;
 
@@ -313,6 +367,35 @@ namespace MoeChess.UI
 			};
 			_rootControl.SetAnchorsPreset(Control.LayoutPreset.FullRect);
 			AddChild(_rootControl);
+			_warningBanner = new PanelContainer
+			{
+				Name = "WarningBanner",
+				GrowHorizontal = Control.GrowDirection.Both,
+				GrowVertical = Control.GrowDirection.Begin,
+				MouseFilter = Control.MouseFilterEnum.Ignore,
+				Visible = false
+			};
+			_rootControl.AddChild(_warningBanner);
+			_warningBanner.SetAnchorsPreset(Control.LayoutPreset.CenterBottom);
+			_warningBanner.OffsetLeft = -420;
+			_warningBanner.OffsetRight = 420;
+			_warningBanner.OffsetBottom = -214;
+			_warningBanner.OffsetTop = -248;
+			_warningBanner.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+			{
+				BgColor = new Color(0.19f, 0.08f, 0.04f, 0.96f),
+				BorderColor = new Color(0.66f, 0.56f, 0.34f, 0.8f),
+				BorderWidthLeft = 1, BorderWidthTop = 1, BorderWidthRight = 1, BorderWidthBottom = 1
+			});
+			_warningLabel = new Label
+			{
+				HorizontalAlignment = HorizontalAlignment.Center,
+				VerticalAlignment = VerticalAlignment.Center,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			_warningLabel.AddThemeFontSizeOverride("font_size", 14);
+			_warningLabel.AddThemeColorOverride("font_color", new Color(1f, 0.91f, 0.72f));
+			_warningBanner.AddChild(_warningLabel);
 
 			// Total width: 1166px (8px margins/gaps, 160px actions, 5x190px cards)
 			_shopContainer = new VBoxContainer
@@ -361,15 +444,15 @@ namespace MoeChess.UI
 			_shopContainer.AddChild(_mainTrayPanel);
 
 			// Body HBox (Combined Action Panel + 5 Champion Cards)
-			var bodyHBox = new HBoxContainer
+			_shopBodyHBox = new HBoxContainer
 			{
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
-			bodyHBox.AddThemeConstantOverride("separation", UiTokens.GetSize(bodyHBox, UiTokens.SpaceSm));
-			_mainTrayPanel.AddChild(bodyHBox);
+			_shopBodyHBox.AddThemeConstantOverride("separation", UiTokens.GetSize(_shopBodyHBox, UiTokens.SpaceSm));
+			_mainTrayPanel.AddChild(_shopBodyHBox);
 
 			// Left Action Panel (Combined Buy XP & Reroll) - Exactly 160px wide, 152px high
-			bodyHBox.AddChild(BuildCombinedActionSection());
+			_shopBodyHBox.AddChild(BuildCombinedActionSection());
 
 			// Center: 5 Champion Shop Cards (190x152 each, exactly 5:4 ratio)
 			_cardsHBox = new HBoxContainer
@@ -378,12 +461,15 @@ namespace MoeChess.UI
 				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
 			_cardsHBox.AddThemeConstantOverride("separation", UiTokens.GetSize(_cardsHBox, UiTokens.SpaceSm));
-			bodyHBox.AddChild(_cardsHBox);
+			_shopBodyHBox.AddChild(_cardsHBox);
 
 			for (int i = 0; i < 5; i++)
 			{
 				_cardsHBox.AddChild(BuildShopCard(i));
 			}
+
+			// Item Anvil Selector UI (temporarily replaces shop UI while an anvil offer is active)
+			BuildAnvilSelectorUI();
 
 			// Drag & Drop Sell Overlay
 			_sellOverlayPanel = new PanelContainer
@@ -427,6 +513,218 @@ namespace MoeChess.UI
 
 			// Floating Drag Ghost Card (5:4 ratio, 190x152 exact replica)
 			BuildDragGhostCard();
+			if (_activeAnvilOffer != null) ShowAnvilOffer(_activeAnvilOffer);
+		}
+
+		private void BuildAnvilSelectorUI()
+		{
+			_anvilSelectorVBox = new VBoxContainer
+			{
+				Name = "ItemAnvilSelector",
+				Visible = false,
+				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+				SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			_anvilSelectorVBox.AddThemeConstantOverride("separation", 6);
+			_mainTrayPanel.AddChild(_anvilSelectorVBox);
+
+			var title = new Label
+			{
+				Text = "Select an Item",
+				HorizontalAlignment = HorizontalAlignment.Center,
+				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			title.AddThemeFontSizeOverride("font_size", 15);
+			title.AddThemeColorOverride("font_color", new Color(1.0f, 0.88f, 0.45f));
+			_anvilSelectorVBox.AddChild(title);
+
+			_anvilTimerBar = new ProgressBar
+			{
+				CustomMinimumSize = new Vector2(0, 8),
+				ShowPercentage = false,
+				MinValue = 0,
+				MaxValue = ItemAnvilService.TimeoutSeconds,
+				Step = 0,
+				Value = ItemAnvilService.TimeoutSeconds,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			_anvilTimerBar.AddThemeStyleboxOverride("background", new StyleBoxFlat { BgColor = new Color(0.08f, 0.11f, 0.16f, 0.95f) });
+			_anvilTimerFillStyle = new StyleBoxFlat { BgColor = new Color(0.22f, 0.84f, 0.96f, 0.98f) };
+			_anvilTimerBar.AddThemeStyleboxOverride("fill", _anvilTimerFillStyle);
+			_anvilSelectorVBox.AddChild(_anvilTimerBar);
+
+			var choicesRow = new HBoxContainer
+			{
+				Alignment = BoxContainer.AlignmentMode.Center,
+				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+				SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+				MouseFilter = Control.MouseFilterEnum.Ignore
+			};
+			choicesRow.AddThemeConstantOverride("separation", 24);
+			_anvilSelectorVBox.AddChild(choicesRow);
+
+			for (int i = 0; i < ItemAnvilService.ChoiceCount; i++)
+			{
+				int slot = i;
+				var card = new PanelContainer
+				{
+					Name = $"AnvilChoiceCard{i}",
+					CustomMinimumSize = new Vector2(84, 84),
+					SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
+					SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+					MouseFilter = Control.MouseFilterEnum.Stop,
+					MouseDefaultCursorShape = Control.CursorShape.PointingHand
+				};
+				card.SetMeta("tooltip_above", true);
+				card.SetMeta("item_id", 0);
+				ApplyAnvilChoiceCardStyle(card, hovered: false);
+				card.MouseEntered += () => ApplyAnvilChoiceCardStyle(card, hovered: true);
+				card.MouseExited += () => ApplyAnvilChoiceCardStyle(card, hovered: false);
+				card.GuiInput += ev =>
+				{
+					if (ev is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true })
+					{
+						SelectAnvilChoice(slot);
+						GetViewport()?.SetInputAsHandled();
+					}
+				};
+				choicesRow.AddChild(card);
+
+				var icon = new TextureRect
+				{
+					CustomMinimumSize = new Vector2(60, 60),
+					SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter,
+					SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+					ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+					StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+					MouseFilter = Control.MouseFilterEnum.Ignore
+				};
+				card.AddChild(icon);
+
+				_anvilChoices[i] = new AnvilChoiceView { Card = card, Icon = icon };
+			}
+		}
+
+		private static void ApplyAnvilChoiceCardStyle(PanelContainer card, bool hovered)
+		{
+			if (card == null) return;
+			card.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+			{
+				BgColor = hovered ? new Color(0.12f, 0.16f, 0.24f, 0.98f) : new Color(0.07f, 0.10f, 0.15f, 0.96f),
+				BorderColor = hovered ? new Color(1.0f, 0.84f, 0.36f, 1.0f) : new Color(0.32f, 0.44f, 0.58f, 0.9f),
+				BorderWidthLeft = 2,
+				BorderWidthTop = 2,
+				BorderWidthRight = 2,
+				BorderWidthBottom = 2,
+				ContentMarginLeft = 10,
+				ContentMarginTop = 10,
+				ContentMarginRight = 10,
+				ContentMarginBottom = 10
+			});
+		}
+
+		public void ShowAnvilOffer(ItemAnvilOffer offer)
+		{
+			bool valid = offer?.Choices is { Length: > 0 };
+			_activeAnvilOffer = valid ? offer : null;
+			_anvilChoiceSubmitted = false;
+
+			if (_anvilSelectorVBox == null || _shopBodyHBox == null) return;
+
+			if (!valid)
+			{
+				foreach (var view in _anvilChoices)
+				{
+					view.ItemId = 0;
+					view.Card?.SetMeta("item_id", 0);
+				}
+				ItemInventoryUI.Instance?.HideForShopHold();
+				_anvilSelectorVBox.Visible = false;
+				_shopBodyHBox.Visible = true;
+				if (_topTabsHBox != null) _topTabsHBox.Visible = true;
+				RefreshEconomyState();
+				if (!IsHoldingCard && _warningTimer <= 0f) SetProcess(false);
+				return;
+			}
+
+			if (IsHoldingCard) CancelCardHold();
+			HideSellOverlay();
+			ItemInventoryUI.Instance?.HideForShopHold();
+
+			_anvilOfferStartMsec = Time.GetTicksMsec();
+			_anvilInitialRemaining = Math.Clamp(offer.RemainingSeconds, 0.0, ItemAnvilService.TimeoutSeconds);
+
+			for (int i = 0; i < _anvilChoices.Length; i++)
+			{
+				var view = _anvilChoices[i];
+				bool hasChoice = i < offer.Choices.Length;
+				int choiceId = hasChoice ? offer.Choices[i] : 0;
+				view.Card.Visible = hasChoice;
+				view.ItemId = choiceId;
+				view.Card.SetMeta("item_id", choiceId);
+				if (!hasChoice) continue;
+
+				view.Icon.Texture = ItemCatalog.GetIcon(choiceId);
+				ApplyAnvilChoiceCardStyle(view.Card, hovered: false);
+			}
+
+			Visible = PlayerManager.Instance?.IsSpectatingOnly(GetLocalPlayerId()) != true;
+			if (_topTabsHBox != null) _topTabsHBox.Visible = false;
+			_shopBodyHBox.Visible = false;
+			_anvilSelectorVBox.Visible = true;
+			UpdateAnvilTimerDisplay();
+			SetProcess(true);
+		}
+
+		private void UpdateAnvilTimerDisplay()
+		{
+			if (_activeAnvilOffer == null || _anvilTimerBar == null) return;
+			double elapsed = (Time.GetTicksMsec() - _anvilOfferStartMsec) / 1000.0;
+			double remaining = Math.Clamp(_anvilInitialRemaining - elapsed, 0.0, ItemAnvilService.TimeoutSeconds);
+			_anvilTimerBar.MaxValue = ItemAnvilService.TimeoutSeconds;
+			_anvilTimerBar.Value = remaining;
+
+			Color color = remaining <= 5.0
+				? new Color(1.0f, 0.35f, 0.32f)
+				: remaining <= 10.0
+					? new Color(1.0f, 0.78f, 0.25f)
+					: new Color(0.22f, 0.84f, 0.96f);
+			if (_anvilTimerFillStyle != null) _anvilTimerFillStyle.BgColor = color;
+		}
+
+		private void SelectAnvilChoice(int slot)
+		{
+			if (_activeAnvilOffer == null || _anvilChoiceSubmitted) return;
+			if (slot < 0 || slot >= _anvilChoices.Length) return;
+			int itemId = _anvilChoices[slot].ItemId;
+			if (itemId <= 0) return;
+
+			Vector2 sourceCenter = _anvilChoices[slot].Icon.GetGlobalRect().GetCenter();
+			ItemInventoryUI.Instance?.HideForShopHold();
+			_anvilChoiceSubmitted = true;
+			string token = _activeAnvilOffer.Token;
+			var net = MoeChess.Network.NetworkManager.Instance;
+			if (net != null) net.RequestAnvilChoice(token, itemId);
+			else ItemAnvilService.Instance?.Choose(GetLocalPlayerId(), token, itemId);
+			ItemInventoryUI.Instance?.AnimateReturnFromScreen(GetLocalPlayerId(), itemId, sourceCenter);
+		}
+
+		public bool TryGetAnvilChoiceCenter(int itemId, out Vector2 center)
+		{
+			center = default;
+			if (_anvilSelectorVBox == null || !_anvilSelectorVBox.Visible) return false;
+			for (int i = 0; i < _anvilChoices.Length; i++)
+			{
+				var view = _anvilChoices[i];
+				if (view != null && view.ItemId == itemId && view.Card != null && view.Card.Visible && view.Icon != null)
+				{
+					center = view.Icon.GetGlobalRect().GetCenter();
+					return true;
+				}
+			}
+			return false;
 		}
 
 		private HBoxContainer BuildTopTabsRow()
@@ -654,6 +952,12 @@ namespace MoeChess.UI
 
 		private void BuildDragGhostCard()
 		{
+			_cardHoldLayer = new CanvasLayer { Layer = 128 };
+			AddChild(_cardHoldLayer);
+			_cardHoldShield = new Control { Visible = false, MouseFilter = Control.MouseFilterEnum.Stop };
+			_cardHoldLayer.AddChild(_cardHoldShield);
+			_cardHoldShield.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+			VisibilityChanged += () => { if (!Visible && IsHoldingCard) CancelCardHold(); };
 			_dragGhostCard = new PanelContainer
 			{
 				Name = "ShopDragGhost",
@@ -817,7 +1121,7 @@ namespace MoeChess.UI
 			_ghostStarsHBox.AddThemeConstantOverride("separation", 5);
 			ghostLayout.AddChild(_ghostStarsHBox);
 
-			_rootControl.AddChild(_dragGhostCard);
+			_cardHoldLayer.AddChild(_dragGhostCard);
 		}
 
 		private void ShowDragGhost(int slotIndex)
@@ -952,15 +1256,24 @@ namespace MoeChess.UI
 				return false;
 
 			if (_mainTrayPanel.GetGlobalRect().HasPoint(screenPos)) return true;
-			if (_topTabsHBox != null && _topTabsHBox.GetGlobalRect().HasPoint(screenPos)) return true;
+			if (_topTabsHBox != null && _topTabsHBox.IsVisibleInTree() && _topTabsHBox.GetGlobalRect().HasPoint(screenPos)) return true;
 			return false;
 		}
 
 		public void ShowSellOverlay(UnitBase unit)
 		{
 			if (_sellOverlayPanel == null || _lblSellText == null) return;
-			int refund = unit != null ? unit.GetSellPrice() : 0;
-			_lblSellText.Text = $"Sell unit for {refund} Gold";
+			if (ItemAnvilDefinition.IsAnvil(unit))
+			{
+				_lblSellText.Text = HasActiveAnvilOffer
+					? "Finish current item selection first"
+					: "Sell Item Anvil (Choose 1 of 4 Tier-1 Items)";
+			}
+			else
+			{
+				int refund = unit != null ? unit.GetSellPrice() : 0;
+				_lblSellText.Text = $"Sell unit for {refund} Gold";
+			}
 			_sellOverlayPanel.Visible = true;
 		}
 
@@ -1338,6 +1651,7 @@ namespace MoeChess.UI
 
 		private void OnCardHover(int slotIndex, bool isHover)
 		{
+			if (IsHoldingCard) return;
 			if (slotIndex < 0 || slotIndex >= _offerings.Length) return;
 			var off = _offerings[slotIndex];
 			if (off == null || off.IsBought) return;
@@ -1362,6 +1676,7 @@ namespace MoeChess.UI
 
 		private void HandleCardGuiInput(int slotIndex, InputEvent @event)
 		{
+			if (IsHoldingCard || HasActiveAnvilOffer) return;
 			if (slotIndex < 0 || slotIndex >= _offerings.Length) return;
 			var off = _offerings[slotIndex];
 			if (off == null || off.IsBought) return;
@@ -1383,21 +1698,10 @@ namespace MoeChess.UI
 					_dragStartPos = mb.GlobalPosition;
 					_isDragActive = false;
 					_hasDraggedOutside = false;
-				}
-				else
-				{
-					// Click / release directly on card
-					if (_activeDragSlot == slotIndex)
-					{
-						int slot = _activeDragSlot;
-						_activeDragSlot = -1;
-						_isDragActive = false;
-						_hasDraggedOutside = false;
-						HideDragGhost();
-
-						UpdateCardAffordability(slot);
-						TryBuySlot(slot);
-					}
+					_cardHoldShield.Show();
+					SetProcess(true);
+					SynergyUI.Instance?.SetShopInteraction(true);
+					ItemInventoryUI.Instance?.HideForShopHold();
 				}
 			}
 		}
@@ -1417,7 +1721,7 @@ namespace MoeChess.UI
 
 		public void ToggleLock()
 		{
-			if (CombatSimulationController.Instance?.IsOpeningStage == true) return;
+			if (HasActiveAnvilOffer || CombatSimulationController.Instance?.IsOpeningStage == true) return;
 			int localId = GetLocalPlayerId();
 			if (PlayerManager.Instance?.IsSpectatingOnly(localId) == true) return;
 
@@ -1443,7 +1747,7 @@ namespace MoeChess.UI
 
 		public void RerollShop(bool free = false)
 		{
-			if (!free && CombatSimulationController.Instance?.IsOpeningStage == true) return;
+			if (!free && (HasActiveAnvilOffer || CombatSimulationController.Instance?.IsOpeningStage == true)) return;
 			int localId = GetLocalPlayerId();
 			var pm = PlayerManager.Instance;
 			if (pm?.IsSpectatingOnly(localId) == true) return;
@@ -1493,6 +1797,7 @@ namespace MoeChess.UI
 
 		public void TryBuyXp()
 		{
+			if (HasActiveAnvilOffer) return;
 			int localId = GetLocalPlayerId();
 			if (PlayerManager.Instance?.IsSpectatingOnly(localId) == true) return;
 
@@ -1512,7 +1817,7 @@ namespace MoeChess.UI
 
 		public bool TryBuySlot(int slotIndex)
 		{
-			if (CombatSimulationController.Instance?.IsOpeningStage == true) return false;
+			if (HasActiveAnvilOffer || CombatSimulationController.Instance?.IsOpeningStage == true) return false;
 			int localId = GetLocalPlayerId();
 			if (PlayerManager.Instance?.IsSpectatingOnly(localId) == true) return false;
 
@@ -1797,17 +2102,14 @@ namespace MoeChess.UI
 
 			// Try explicit unit icon path
 			var unitData = GameDatabase.GetUnit(unitName) ?? UnitRegistry.Get(unitName);
-			if (unitData != null && !string.IsNullOrEmpty(unitData.IconPath))
+			if (MoeChess.Common.ResourceCache.Exists(unitData?.IconPath))
 			{
-				if (ResourceLoader.Exists(unitData.IconPath))
+				var tex = GD.Load<Texture2D>(unitData.IconPath);
+				if (tex != null)
 				{
-					var tex = GD.Load<Texture2D>(unitData.IconPath);
-					if (tex != null)
-					{
-						var ensured = EnsureMipmappedTexture(tex, unitData.IconPath);
-						_portraitCache[unitName] = ensured;
-						return ensured;
-					}
+					var ensured = EnsureMipmappedTexture(tex, unitData.IconPath);
+					_portraitCache[unitName] = ensured;
+					return ensured;
 				}
 			}
 
@@ -2427,7 +2729,7 @@ namespace MoeChess.UI
 		{
 			int localId = GetLocalPlayerId();
 			var pm = PlayerManager.Instance;
-			Visible = pm?.IsSpectatingOnly(localId) != true && CombatSimulationController.Instance?.IsOpeningStage != true;
+			Visible = pm?.IsSpectatingOnly(localId) != true && (HasActiveAnvilOffer || CombatSimulationController.Instance?.IsOpeningStage != true);
 			var pLocal = pm?.GetPlayer(localId);
 			if (pLocal == null) return;
 

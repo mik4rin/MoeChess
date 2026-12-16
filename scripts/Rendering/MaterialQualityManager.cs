@@ -1,13 +1,21 @@
+using System;
+using System.Collections.Generic;
 using Godot;
 using MoeChess.Settings;
 
 // Applies material filtering, AA, anisotropy, and mesh LOD profiles.
 public static class MaterialQualityManager
 {
+	private const int MaxMaterialPasses = 8;
+	private static readonly Dictionary<ulong, HashSet<string>> ShaderUniformNames = new();
+	public const BaseMaterial3D.TextureFilterEnum MaterialTextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps;
+	public const float BaseMeshLodBias = 1f;
+	public const float ViewportMeshLodThreshold = 1f;
+	public const float TextureMipmapBias = 0f;
+
 	public readonly struct QualityProfile
 	{
 		public BaseMaterial3D.TextureFilterEnum TextureFilter { get; init; }
-		public BaseMaterial3D.AlphaAntiAliasing AlphaAntialiasing { get; init; }
 		public Viewport.AnisotropicFiltering Anisotropy { get; init; }
 		public float LodBias { get; init; }
 		public float MeshLodThreshold { get; init; }
@@ -17,45 +25,25 @@ public static class MaterialQualityManager
 	public static CharacterVfxQualitySetting GetCurrentQuality() =>
 		SettingsManager.Instance?.Current?.CharacterVfxQuality ?? CharacterVfxQualitySetting.High;
 
-	public static QualityProfile GetProfile(CharacterVfxQualitySetting quality) => quality switch
+	public static QualityProfile GetProfile(CharacterVfxQualitySetting quality)
 	{
-		CharacterVfxQualitySetting.Low => new QualityProfile
+		var settings = SettingsManager.Instance?.Current;
+		return new QualityProfile
 		{
-			TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps,
-			AlphaAntialiasing = BaseMaterial3D.AlphaAntiAliasing.Off,
-			Anisotropy = Viewport.AnisotropicFiltering.Anisotropy4X,
-			LodBias = 1.0f,
-			MeshLodThreshold = 1.5f,
-			MipmapBias = 0.0f
-		},
-		CharacterVfxQualitySetting.Medium => new QualityProfile
-		{
-			TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
-			AlphaAntialiasing = BaseMaterial3D.AlphaAntiAliasing.AlphaToCoverage,
-			Anisotropy = Viewport.AnisotropicFiltering.Anisotropy8X,
-			LodBias = 1.75f,
-			MeshLodThreshold = 0.5f,
-			MipmapBias = 0.0f
-		},
-		CharacterVfxQualitySetting.Ultra => new QualityProfile
-		{
-			TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
-			AlphaAntialiasing = BaseMaterial3D.AlphaAntiAliasing.AlphaToCoverage,
-			Anisotropy = Viewport.AnisotropicFiltering.Anisotropy16X,
-			LodBias = 3.5f,
-			MeshLodThreshold = 0.0f,
-			MipmapBias = -0.1f
-		},
-		_ => new QualityProfile
-		{
-			TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic,
-			AlphaAntialiasing = BaseMaterial3D.AlphaAntiAliasing.AlphaToCoverage,
-			Anisotropy = Viewport.AnisotropicFiltering.Anisotropy16X,
-			LodBias = 2.5f,
-			MeshLodThreshold = 0.0f,
-			MipmapBias = 0.0f
-		}
-	};
+			TextureFilter = MaterialTextureFilter,
+			Anisotropy = (settings?.AnisotropicFiltering ?? 16) switch
+			{
+				2 => Viewport.AnisotropicFiltering.Anisotropy2X,
+				4 => Viewport.AnisotropicFiltering.Anisotropy4X,
+				8 => Viewport.AnisotropicFiltering.Anisotropy8X,
+				16 => Viewport.AnisotropicFiltering.Anisotropy16X,
+				_ => Viewport.AnisotropicFiltering.Disabled
+			},
+			LodBias = BaseMeshLodBias,
+			MeshLodThreshold = ViewportMeshLodThreshold,
+			MipmapBias = TextureMipmapBias
+		};
+	}
 
 	public static void ApplyToViewport(Viewport viewport, CharacterVfxQualitySetting quality)
 	{
@@ -63,7 +51,7 @@ public static class MaterialQualityManager
 		QualityProfile profile = GetProfile(quality);
 		viewport.AnisotropicFilteringLevel = profile.Anisotropy;
 		viewport.MeshLodThreshold = profile.MeshLodThreshold;
-		viewport.TextureMipmapBias = profile.MipmapBias;
+		viewport.TextureMipmapBias = TextureMipmapBias;
 	}
 
 	public static void ApplyToNode(Node root, CharacterVfxQualitySetting quality, bool isCharacter)
@@ -89,12 +77,12 @@ public static class MaterialQualityManager
 			}
 		}
 
-		foreach (Node sfx in tree.GetNodesInGroup("active_sfx"))
+		foreach (Node vfx in tree.GetNodesInGroup("active_vfx"))
 		{
-			if (sfx != null && GodotObject.IsInstanceValid(sfx))
+			if (vfx != null && GodotObject.IsInstanceValid(vfx))
 			{
-				ApplyRecursive(sfx, in profile, isCharacter: false);
-				if (sfx is SpecialEffect se) se.RefreshFullLodBiasCache();
+				ApplyRecursive(vfx, in profile, isCharacter: false);
+				if (vfx is SpecialEffect se) se.RefreshFullLodBiasCache();
 			}
 		}
 
@@ -104,6 +92,9 @@ public static class MaterialQualityManager
 			ApplyToPlayerAvatars(scene, in profile);
 		}
 
+		if (PlayerManager.Instance != null)
+			foreach (var board in PlayerManager.Instance.GetAllBoards().Values)
+				board.RefreshBoardViewQuality();
 		PovRenderOptimizer.RefreshAllNow();
 	}
 
@@ -185,23 +176,48 @@ public static class MaterialQualityManager
 
 	private static void ApplyToMaterial(Material mat, in QualityProfile profile, bool isCharacter)
 	{
-		if (mat is not BaseMaterial3D baseMat) return;
+		Span<ulong> visited = stackalloc ulong[MaxMaterialPasses];
+		for (int pass = 0; mat != null && pass < MaxMaterialPasses; pass++, mat = mat.NextPass)
+		{
+			ulong id = mat.GetInstanceId();
+			if (visited[..pass].Contains(id)) break;
+			visited[pass] = id;
 
-		bool isNearest = baseMat.TextureFilter == BaseMaterial3D.TextureFilterEnum.Nearest
-			|| baseMat.TextureFilter == BaseMaterial3D.TextureFilterEnum.NearestWithMipmaps
-			|| baseMat.TextureFilter == BaseMaterial3D.TextureFilterEnum.NearestWithMipmapsAnisotropic;
+			if (mat is BaseMaterial3D baseMat)
+				ApplyToBaseMaterial(baseMat, in profile);
+			else if (mat is ShaderMaterial shaderMat && shaderMat.Shader is Shader shader)
+				ApplyToShaderMaterial(shaderMat, shader, in profile, isCharacter);
+		}
+	}
 
-		if (!isNearest && baseMat.TextureFilter != profile.TextureFilter)
+	private static void ApplyToBaseMaterial(BaseMaterial3D baseMat, in QualityProfile profile)
+	{
+
+		if (baseMat.TextureFilter != profile.TextureFilter)
 		{
 			baseMat.TextureFilter = profile.TextureFilter;
 		}
 
 		if (baseMat.Transparency == BaseMaterial3D.TransparencyEnum.AlphaScissor)
 		{
-			if (baseMat.AlphaAntialiasingMode != profile.AlphaAntialiasing)
-			{
-				baseMat.AlphaAntialiasingMode = profile.AlphaAntialiasing;
-			}
+			baseMat.AlphaAntialiasingMode = BaseMaterial3D.AlphaAntiAliasing.Off;
 		}
+	}
+
+	private static void ApplyToShaderMaterial(ShaderMaterial material, Shader shader, in QualityProfile profile, bool isCharacter)
+	{
+		ulong id = shader.GetInstanceId();
+		if (!ShaderUniformNames.TryGetValue(id, out var names))
+		{
+			names = new HashSet<string>();
+			foreach (var uniform in shader.GetShaderUniformList())
+				names.Add(uniform.AsGodotDictionary()["name"].AsString());
+			ShaderUniformNames.Add(id, names);
+		}
+
+		if (names.Contains("minification_aa"))
+			material.SetShaderParameter("minification_aa", isCharacter ? 0.35f : 0.25f);
+		if (names.Contains("mipmap_bias"))
+			material.SetShaderParameter("mipmap_bias", profile.MipmapBias);
 	}
 }

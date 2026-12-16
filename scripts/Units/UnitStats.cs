@@ -71,6 +71,7 @@ public partial class UnitStats : RefCounted
 	public float atk_spd { get; set; } = 0.0f;
 	public float crit_ch { get; set; } = 0.0f;
 	public float crit_dmg { get; set; } = 1.50f;
+	public float EffectiveCritDamage => (crit_dmg > 0f ? crit_dmg : 1.5f) + MathF.Max(0f, crit_ch - 1f) * 0.5f;
 	public int range { get; set; } = 1;
 	public int bonus_target_limit { get; set; } = 0;
 
@@ -79,7 +80,6 @@ public partial class UnitStats : RefCounted
 	public int magicres { get; set; } = 0;
 
 	public float cast_time { get; set; } = 0.5f; // Channeling duration
-	public bool ability_can_crit_base { get; set; } = false; // Default from UnitAbilityDefinition.CanCrit
 	public bool ability_can_crit_from_items { get; private set; } = false; // Granted by equipped items (e.g. Infinity Edge)
 	public bool? ability_can_crit_override { get; set; } = null; // Explicit runtime toggle override
 	private readonly HashSet<string> _abilityCritSources = new(StringComparer.OrdinalIgnoreCase);
@@ -87,7 +87,7 @@ public partial class UnitStats : RefCounted
 	// Whether abilities can crit (combines base, items, sources, overrides).
 	public bool can_ability_crit
 	{
-		get => ability_can_crit_override ?? (ability_can_crit_base || ability_can_crit_from_items || _abilityCritSources.Count > 0);
+		get => ability_can_crit_override ?? (ability_can_crit_from_items || _abilityCritSources.Count > 0);
 		set => ability_can_crit_override = value;
 	}
 
@@ -123,6 +123,15 @@ public partial class UnitStats : RefCounted
 	public float damage_reduction { get; set; } = 0f; // % flat damage reduction
 	public int[] items { get; } = new int[3];
 	private ItemBonuses _itemBonuses;
+	public int ItemAttackBonus => _itemBonuses.Attack;
+	public int ItemAbilityBonus => _itemBonuses.Ability;
+	public int ItemArmorBonus => _itemBonuses.Armor;
+	public int ItemMagicResistBonus => _itemBonuses.MagicResist;
+	public int ItemHealthBonus => _itemBonuses.Health;
+	public int ItemStartingManaBonus => _itemBonuses.Mana;
+	public float ItemAttackSpeedBonus => _itemBonuses.AttackSpeed;
+	public float ItemCritChanceBonus => _itemBonuses.CritChance;
+	public float ItemDamageBonus => _itemBonuses.Damage;
 	public event Action EquipmentChanged;
 
 	public int GetEquippedItemCount()
@@ -155,10 +164,10 @@ public partial class UnitStats : RefCounted
 	public string attack_type { get; set; } = "melee";
 	public bool IsRanged => string.Equals(attack_type, "range", StringComparison.OrdinalIgnoreCase) || range >= 2;
 
-	public string sfx_attack { get; set; } = "";
-	public string sfx_projectile { get; set; } = "";
-	public string sfx_hit { get; set; } = "";
-	public float scale_sfx { get; set; } = 1.0f;
+	public string vfx_attack { get; set; } = "";
+	public string vfx_projectile { get; set; } = "";
+	public string vfx_hit { get; set; } = "";
+	public float scale_vfx { get; set; } = 1.0f;
 	public string attach_source { get; set; } = "weapon";
 	public string attach_target { get; set; } = "chest";
 
@@ -295,9 +304,13 @@ public partial class UnitStats : RefCounted
 
 	public bool HasStatus(string s)
 	{
-		if (string.IsNullOrEmpty(s)) return false;
+		if (_activeStatuses.Count == 0 || string.IsNullOrEmpty(s)) return false;
 		string key = NormalizeStatusKey(s);
-		return _activeStatuses.Exists(st => string.Equals(st.Name, key, StringComparison.OrdinalIgnoreCase));
+		for (int i = 0; i < _activeStatuses.Count; i++)
+		{
+			if (string.Equals(_activeStatuses[i].Name, key, StringComparison.OrdinalIgnoreCase)) return true;
+		}
+		return false;
 	}
 
 	public void AddStatus(string s) => AddStatus(s, float.PositiveInfinity, 0);
@@ -308,6 +321,7 @@ public partial class UnitStats : RefCounted
 	{
 		if (string.IsNullOrEmpty(s)) return;
 		string key = NormalizeStatusKey(s);
+		if (HasStatus("cc_immune") && key is "stunned" or "chilled" or "silenced" or "disarmed") return;
 		var existing = _activeStatuses.Find(st => string.Equals(st.Name, key, StringComparison.OrdinalIgnoreCase));
 		if (existing != null)
 		{
@@ -487,7 +501,7 @@ public partial class UnitStats : RefCounted
 	public float CalculateAttackDamage(bool isCrit)
 	{
 		float dmg = atk_dmg * dmg_multiplier;
-		if (isCrit) dmg *= crit_dmg;
+		if (isCrit) dmg *= EffectiveCritDamage;
 		return dmg;
 	}
 
@@ -541,7 +555,7 @@ public partial class UnitStats : RefCounted
 		for (int slot = 0; slot < items.Length; slot++)
 		{
 			int id = items[slot];
-			if (id == 0 || Array.IndexOf(items, id, 0, slot) >= 0) continue;
+			if (id == 0) continue;
 			var item = GameDatabase.GetItem(id);
 			if (item != null) bonuses.Include(item);
 		}

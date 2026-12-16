@@ -508,7 +508,7 @@ public partial class DebugSpawnController : Node
 		slot = FindEmptySlot();
 		if (slot < 0) return false;
 
-		var scene = GD.Load<PackedScene>(unitData.ScenePath);
+		var scene = MoeChess.Common.ResourceCache.GetScene(unitData.ScenePath);
 		if (scene == null) return false;
 
 		var unit = scene.Instantiate<UnitBase>();

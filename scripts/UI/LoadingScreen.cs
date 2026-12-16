@@ -12,6 +12,7 @@ public partial class LoadingScreen : CanvasLayer
 	private const int ResourcesPerFrame = 12;
 	private const int EffectsPerBatch = 4;
 	private const int WarmupFramesPerBatch = 2;
+	private const int WarmupFallbackFrames = 8;
 
 	private enum LoadStage
 	{
@@ -22,6 +23,7 @@ public partial class LoadingScreen : CanvasLayer
 		PrewarmCoreAndPool,
 		WarmShaders,
 		WarmEffects,
+		WarmCode,
 		Done
 	}
 
@@ -35,15 +37,20 @@ public partial class LoadingScreen : CanvasLayer
 	private LoadStage _stage = LoadStage.InitDatabase;
 	private int _stageIndex;
 	private int _warmupHoldFrames;
+	private int _batchDrawFrame;
+	private bool _batchPartial;
+	private bool _defaultProjectileWarmed;
 	private int _completedUnits;
 	private int _totalUnits;
 	private bool _finishing;
+	private ManagedCodeWarmup _codeWarmup;
 
 	private readonly List<Node> _activeEffectBatch = new();
 
 	public override void _Ready()
 	{
 		IsLoading = true;
+		ProcessPriority = int.MaxValue;
 		Layer = 100;
 
 		var dim = new ColorRect { Name = "Dim", Color = new Color(0.02f, 0.02f, 0.03f, 1.0f) };
@@ -96,12 +103,13 @@ public partial class LoadingScreen : CanvasLayer
 		AddChild(_backdrop);
 
 		_manifest = DynamicAssetCatalog.BuildManifest();
+		VFX.PrepareCustomSceneLookup(_manifest.EffectScenes);
 		_totalUnits = Math.Max(1,
 			1
 			+ _manifest.CoreScenes.Length
 			+ _manifest.LooseResources.Length
 			+ _manifest.Shaders.Length
-			+ 2 // PrewarmCoreAndPool + WarmShaders
+			+ 3 // PrewarmCoreAndPool + WarmShaders + WarmCode
 			+ _manifest.EffectScenes.Length);
 
 		UpdateProgress("Initializing...");
@@ -200,8 +208,28 @@ public partial class LoadingScreen : CanvasLayer
 				break;
 
 			case LoadStage.Done:
-				CleanupPrewarm();
 				BeginFadeOut();
+				break;
+
+			case LoadStage.WarmCode:
+				if (_codeWarmup == null)
+				{
+					CleanupPrewarm();
+					_codeWarmup = new ManagedCodeWarmup();
+					UpdateProgress("Preparing combat code...");
+				}
+				if (!_codeWarmup.Step()) break;
+				if (_warmupHoldFrames == 0)
+				{
+					new AbilityInstance().Free();
+					new CombatProjectile().Free();
+					ItemCatalog.PrewarmIcons();
+				}
+				if (_warmupHoldFrames++ < WarmupFramesPerBatch) break;
+				// Release startup temporaries before combat starts allocating.
+				GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+				_completedUnits++;
+				AdvanceStage(LoadStage.Done);
 				break;
 		}
 	}
@@ -256,6 +284,10 @@ public partial class LoadingScreen : CanvasLayer
 
 	private void PrewarmCoreScenesAndPool()
 	{
+		if (!(MoeChess.Network.NetworkManager.Instance?.IsConnectedToGame ?? false))
+		{
+			_ = PathLearningDatabase.Instance;
+		}
 		EnsurePrewarmContainer();
 		if (_prewarmContainer == null) return;
 
@@ -280,7 +312,7 @@ public partial class LoadingScreen : CanvasLayer
 						if (u.Collider != null) u.Collider.Disabled = true;
 					}
 					MaterialQualityManager.ApplyToNode(n3d, quality, isCharacter: true);
-					SFX.ForceGpuWarmupState(n3d, allowParticleMutation: false);
+					VFX.ForceGpuWarmupState(n3d, allowParticleMutation: false);
 				}
 				else
 				{
@@ -290,7 +322,7 @@ public partial class LoadingScreen : CanvasLayer
 			catch { }
 		}
 
-		SFX.PrewarmPool(_prewarmContainer);
+		VFX.PrewarmPool(_prewarmContainer);
 	}
 
 	private void WarmStandaloneShaders()
@@ -341,33 +373,48 @@ public partial class LoadingScreen : CanvasLayer
 	private void StepWarmEffects()
 	{
 		EnsurePrewarmContainer();
-		if (_prewarmContainer == null || _manifest.EffectScenes.Length == 0)
+		if (_prewarmContainer == null)
 		{
-			AdvanceStage(LoadStage.Done);
+			AdvanceStage(LoadStage.WarmCode);
 			return;
 		}
 
-		// Hold each VFX batch for WarmupFramesPerBatch frames to compile PSOs.
 		if (_activeEffectBatch.Count > 0)
 		{
 			_warmupHoldFrames++;
-			if (_warmupHoldFrames < WarmupFramesPerBatch)
+			if (Engine.GetFramesDrawn() <= _batchDrawFrame && _warmupHoldFrames < WarmupFallbackFrames) return;
+			if (!_batchPartial)
 			{
+				foreach (Node node in _activeEffectBatch) VFX.SetWarmupTransparency(node, 0.5f);
+				_batchPartial = true;
+				_batchDrawFrame = Engine.GetFramesDrawn();
+				_warmupHoldFrames = 0;
 				return;
 			}
 			FreeActiveEffectBatch();
 		}
+		if (!_defaultProjectileWarmed)
+		{
+			_defaultProjectileWarmed = true;
+			var visual = new Node3D();
+			_prewarmContainer.AddChild(visual);
+			CombatProjectile.BuildDefaultVisual(visual, Vector3.One);
+			_activeEffectBatch.Add(visual);
+			_batchDrawFrame = Engine.GetFramesDrawn();
+			_batchPartial = false;
+			return;
+		}
 
 		if (_stageIndex >= _manifest.EffectScenes.Length)
 		{
-			AdvanceStage(LoadStage.Done);
+			AdvanceStage(LoadStage.WarmCode);
 			return;
 		}
 
 		int end = Math.Min(_manifest.EffectScenes.Length, _stageIndex + EffectsPerBatch);
 		for (int i = _stageIndex; i < end; i++)
 		{
-			Node warmed = SFX.WarmEffectScene(_prewarmContainer, _manifest.EffectScenes[i]);
+			Node warmed = VFX.WarmEffectScene(_prewarmContainer, _manifest.EffectScenes[i]);
 			if (warmed != null)
 			{
 				_activeEffectBatch.Add(warmed);
@@ -377,11 +424,13 @@ public partial class LoadingScreen : CanvasLayer
 		_completedUnits += (end - _stageIndex);
 		_stageIndex = end;
 		_warmupHoldFrames = 0;
+		_batchDrawFrame = Engine.GetFramesDrawn();
+		_batchPartial = false;
 		UpdateProgress("Pre-warming VFX & GPU particles...");
 
 		if (_activeEffectBatch.Count == 0 && _stageIndex >= _manifest.EffectScenes.Length)
 		{
-			AdvanceStage(LoadStage.Done);
+			AdvanceStage(LoadStage.WarmCode);
 		}
 	}
 
@@ -402,7 +451,7 @@ public partial class LoadingScreen : CanvasLayer
 	private void CleanupPrewarm()
 	{
 		FreeActiveEffectBatch();
-		SFX.FinalizePrewarm();
+		VFX.FinalizePrewarm();
 		if (_prewarmContainer != null && GodotObject.IsInstanceValid(_prewarmContainer))
 		{
 			_prewarmContainer.QueueFree();
@@ -456,9 +505,15 @@ namespace MoeChess.Common
 		private static readonly ConcurrentDictionary<string, PackedScene> _packedSceneCache = new(StringComparer.OrdinalIgnoreCase);
 		private static readonly ConcurrentDictionary<string, Resource> _resourceCache = new(StringComparer.OrdinalIgnoreCase);
 
+		internal static bool IsResourcePath(string path) =>
+			!string.IsNullOrWhiteSpace(path) && !path.TrimEnd().EndsWith("/", StringComparison.Ordinal);
+
+		internal static bool Exists(string path) =>
+			IsResourcePath(path) && ResourceLoader.Exists(path);
+
 		public static PackedScene GetScene(string path)
 		{
-			if (string.IsNullOrEmpty(path)) return null;
+			if (!IsResourcePath(path)) return null;
 
 			if (_packedSceneCache.TryGetValue(path, out var cached) && cached != null && GodotObject.IsInstanceValid(cached))
 			{
@@ -480,7 +535,7 @@ namespace MoeChess.Common
 
 		public static Resource GetResource(string path)
 		{
-			if (string.IsNullOrEmpty(path)) return null;
+			if (!IsResourcePath(path)) return null;
 
 			if (_resourceCache.TryGetValue(path, out var cached) && cached != null && GodotObject.IsInstanceValid(cached))
 			{

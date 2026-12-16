@@ -17,6 +17,7 @@ namespace MoeChess.UI
 		// Rolling 120-frame buffer for 1% low FPS
 		private const int FrameBufferSize = 120;
 		private readonly double[] _frameTimeHistory = new double[FrameBufferSize];
+		private readonly double[] _sortedFrameTimes = new double[FrameBufferSize];
 		private int _frameHead = 0;
 		private int _frameCount = 0;
 
@@ -174,9 +175,6 @@ namespace MoeChess.UI
 			double cpuPhysicsMs = Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000.0;
 			double totalCpuMs = cpuProcessMs + cpuPhysicsMs;
 
-			// Approximate GPU time when native GPU timing is unavailable
-			double gpuMs = Math.Max(0.1, frameMs - totalCpuMs);
-
 			// Render statistics
 			int drawCalls = (int)Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame);
 			int primitives = (int)Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame);
@@ -204,7 +202,7 @@ namespace MoeChess.UI
 				$"FPS        : {fps:F0} (1% Low: {low1PctFps:F0})\n" +
 				$"Frame Time : {frameMs:F2} ms\n" +
 				$"CPU Time   : {totalCpuMs:F2} ms\n" +
-				$"GPU Time   : {gpuMs:F2} ms\n" +
+				$"GPU Time   : unavailable\n" +
 				$"Draw Calls : {drawCalls}\n" +
 				$"Primitives : {primitives:N0}\n" +
 				$"VRAM       : {vramMb:F1} MB\n" +
@@ -233,13 +231,12 @@ namespace MoeChess.UI
 		{
 			if (_frameCount < 10) return fallbackFps;
 
-			var sorted = new double[_frameCount];
-			Array.Copy(_frameTimeHistory, sorted, _frameCount);
-			Array.Sort(sorted);
+			Array.Copy(_frameTimeHistory, _sortedFrameTimes, _frameCount);
+			Array.Sort(_sortedFrameTimes, 0, _frameCount);
 
 			// 99th percentile frame duration = 1% worst frames
 			int idx99th = Math.Min(_frameCount - 1, (int)(_frameCount * 0.99));
-			double p99Ms = sorted[idx99th];
+			double p99Ms = _sortedFrameTimes[idx99th];
 			if (p99Ms <= 0.001) return fallbackFps;
 
 			return 1000.0 / p99Ms;

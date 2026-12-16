@@ -365,15 +365,7 @@ public partial class UnitCombatAI
 			var grid = HexBattleGrid.Instance;
 			if (grid != null)
 			{
-				var moverIsEnemy = ai.Unit.IsEnemyUnit;
-				Func<Vector2I, bool> dispatchBlocked = (nb) =>
-				{
-					var blocker = grid.GetUnitAt(nb, boardId);
-					if (blocker != null && blocker != ai.Unit && blocker.IsEnemyUnit != moverIsEnemy) return true;
-					var reserver = grid.GetReserverAt(nb, boardId);
-					return reserver != null && reserver != ai.Unit;
-				};
-				grid.FindPathToRangeInternal(ai.CurrentGridCoord, goalHex, effRange, ai.Unit, ai._cachedPath, dispatchBlocked, ignoreMoveSurcharge: true);
+				grid.FindPathToRangeInternal(ai.CurrentGridCoord, goalHex, effRange, ai.Unit, ai._cachedPath, customIsBlocked: null, ignoreMoveSurcharge: true, ignoreAllies: true);
 			}
 			ai._pathIndex = 1;
 			ai._lastPathTarget = ai.CurrentTarget;

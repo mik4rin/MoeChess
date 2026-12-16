@@ -86,13 +86,16 @@ void fragment() {
 
 	// 1. Checkered Square Tile Pattern (world-aligned 1.60m squares)
 	vec2 tile_id = floor(xz / tile_size);
-	vec2 tile_uv = fract(xz / tile_size);
+	vec2 tile_coord = xz / tile_size;
+	vec2 tile_uv = fract(tile_coord);
+	vec2 tile_dx = dFdx(tile_coord);
+	vec2 tile_dy = dFdy(tile_coord);
 	float checker = mod(tile_id.x + tile_id.y, 2.0);
 
 	// Sample carbon-etched PBR textures per tile
-	vec3 tex_alb = texture(deck_albedo, tile_uv).rgb;
-	vec3 tex_nrm = texture(deck_normal, tile_uv).rgb;
-	float tex_rgh = texture(deck_rough, tile_uv).r;
+	vec3 tex_alb = textureGrad(deck_albedo, tile_uv, tile_dx, tile_dy).rgb;
+	vec3 tex_nrm = textureGrad(deck_normal, tile_uv, tile_dx, tile_dy).rgb;
+	float tex_rgh = textureGrad(deck_rough, tile_uv, tile_dx, tile_dy).r;
 
 	// Obsidian/emerald checker; soften central contrast during combat
 	float cz_x = 1.0 - smoothstep(12.2, 14.8, abs(xz.x));
@@ -108,7 +111,8 @@ void fragment() {
 	// Crisp subtle square border bevel + muted emerald circuit seam
 	vec2 edge_d = min(tile_uv, 1.0 - tile_uv);
 	float min_edge = min(edge_d.x, edge_d.y);
-	float seam_line = 1.0 - smoothstep(0.005, 0.018, min_edge);
+	float seam_aa = max(max(fwidth(tile_coord.x), fwidth(tile_coord.y)), 0.0001);
+	float seam_line = (1.0 - smoothstep(0.0115 - seam_aa * 0.5, 0.0115 + seam_aa * 0.5, min_edge)) * min(1.0, 0.023 / seam_aa);
 	float corner_node = (1.0 - smoothstep(0.012, 0.038, length(edge_d))) * 0.45;
 
 	// Sleek restrained outer deck neon border hairline (never glaring)

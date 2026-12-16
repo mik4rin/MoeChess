@@ -5,6 +5,8 @@ using Godot;
 public partial class UnitHealthBar3D : Node3D
 {
 	private UnitBase _unit;
+	public UnitBase OwnerUnit => _unit;
+	internal bool PreviewVisible { get; set; }
 	private UnitEquipmentIcons _equipmentIcons;
 
 	private int _cachedHp = -1;
@@ -94,13 +96,58 @@ public partial class UnitHealthBar3D : Node3D
 
 	private void RefreshEquipmentIcons()
 	{
-		if (_unit == null || (_equipmentIcons == null && _unit.Stats.GetEquippedItemCount() == 0)) return;
+		if (_unit != null) RefreshEquipmentIconsAt(_unit.GetVisualWorldPosition() + Position);
+	}
+
+	public void RefreshEquipmentIconsAt(Vector3 barWorldPosition, CameraFrustumSnapshot cameraSnapshot = null)
+	{
+		if (_unit == null) return;
+		if (_unit.Stats.GetEquippedItemCount() == 0)
+		{
+			_equipmentIcons?.Hide();
+			return;
+		}
 		_equipmentIcons ??= new UnitEquipmentIcons(_unit);
-		_equipmentIcons.Refresh(_unit, Position, _povTier);
+		_equipmentIcons.Refresh(_unit, barWorldPosition, _povTier, cameraSnapshot);
+	}
+
+	public bool TryGetEquipmentItemAtScreen(Vector2 position, out int itemId, out Rect2 screenRect, out int slotIndex)
+	{
+		if (_unit != null && _equipmentIcons != null)
+			return _equipmentIcons.TryGetItemAtScreen(_unit, position, out itemId, out screenRect, out slotIndex);
+		itemId = 0;
+		screenRect = default;
+		slotIndex = -1;
+		return false;
+	}
+
+	public bool TryGetEquipmentItemRect(int slotIndex, int expectedItemId, out Rect2 screenRect)
+	{
+		if (_unit != null && _equipmentIcons != null)
+			return _equipmentIcons.TryGetItemRect(_unit, slotIndex, expectedItemId, out screenRect);
+		screenRect = default;
+		return false;
+	}
+
+
+	private int _refreshDeferralDepth;
+	private bool _refreshPending;
+
+	public void BeginRefreshDeferral() => _refreshDeferralDepth++;
+
+	public void EndRefreshDeferral()
+	{
+		if (_refreshDeferralDepth == 0) return;
+		if (--_refreshDeferralDepth == 0 && _refreshPending)
+		{
+			_refreshPending = false;
+			UpdateBars();
+		}
 	}
 
 	public void UpdateBars()
 	{
+		if (_refreshDeferralDepth > 0) { _refreshPending = true; return; }
 		if (_unit == null) return;
 
 		int curHp = _unit.Stats.health_current;
@@ -109,9 +156,9 @@ public partial class UnitHealthBar3D : Node3D
 		int maxMana = Mathf.Max(1, _unit.Stats.mana_total);
 
 		// Only show when fielded on hexes and not dead
-		bool shouldBeVisible = _unit.CurrentState == UnitState.OnField
+		bool shouldBeVisible = PreviewVisible || (_unit.CurrentState == UnitState.OnField
 			&& !_unit.IsBeingDragged
-			&& !_unit.Stats.IsDead;
+			&& !_unit.Stats.IsDead);
 
 		bool visibilityChanged = (_renderState != shouldBeVisible);
 		if (visibilityChanged)

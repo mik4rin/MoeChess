@@ -12,6 +12,9 @@ public partial class PlayerManager : Node
 	[Signal] public delegate void RoundMatchesUpdatedEventHandler(int roundNumber);
 	[Signal] public delegate void CombatPhaseChangedEventHandler(string phaseName);
 	[Signal] public delegate void MatchEndedEventHandler(int winnerPlayerId);
+	[Signal] public delegate void PlayerInventoryUpdatedEventHandler(int playerId);
+	[Signal] public delegate void PlayerShardsUpdatedEventHandler(int playerId);
+	public void NotifyPlayerShardsUpdated(int playerId) => EmitSignal(SignalName.PlayerShardsUpdated, playerId);
 
 	public static PlayerManager Instance { get; private set; }
 	public bool IsGameOver { get; private set; } = false;
@@ -42,6 +45,20 @@ public partial class PlayerManager : Node
 
 	private readonly Dictionary<int, PlayerData> _players = new();
 	private readonly Dictionary<int, PlayerBoard> _boards = new();
+	private readonly Dictionary<(int owner, Vector2I home), VisitorTransfer> _visitorTransfers = new();
+	private readonly record struct VisitorTransfer(UnitBase Unit, PlayerBoard Host, PlayerBoard Home, string Name, int Star);
+
+	internal void RecordVisitorTransfer(UnitBase unit, PlayerBoard home, PlayerBoard host, int owner, Vector2I coord)
+	{
+		if (CombatSimulationController.Instance?.IsStageLoopActive == true || unit.IsSummonedUnit
+			|| unit.IsEnemyUnit || unit.OwningPlayerNumber != owner || unit.CurrentState != UnitState.OnField || unit.BenchSlotIndex >= 0
+			|| coord.X < 0 || coord.X >= 4 || coord.Y < 0 || coord.Y >= 9 || home.PlayerHexField == null
+			|| unit.GetParent() != home.UnitsContainer || unit.Stats == null
+			|| home.PlayerHexField.Call("get_unit_at_hex", coord.X, coord.Y).AsGodotObject() != unit) return;
+		var match = CurrentMatches.FirstOrDefault(m => m.HostPlayerId == host.BoardId && m.VisitorPlayerId == owner && !m.IsGhostMatch);
+		if (match == null) return;
+		_visitorTransfers.TryAdd((owner, coord), new VisitorTransfer(unit, host, home, unit.UnitName, unit.Stats.star_lv));
+	}
 	private bool _coalescePlayerDataChanges;
 	private bool _playersUpdatedPending;
 	private readonly HashSet<int> _pendingPlayerDataChanged = new();
@@ -55,6 +72,7 @@ public partial class PlayerManager : Node
 	private Node _enemyBench;
 	private Node3D _boardFloor;
 	private Node3D _boundaryWalls;
+	private int _avatarCurrentBoardId = -1;
 	private Node3D _playerAvatar; // Local player avatar (Paimon / Player 1 / Gwen / etc.)
 	private string _currentAvatarScenePath = "";
 	private Node3D _staticPlayer2; // Legacy Player2 in arena.tscn
@@ -93,6 +111,8 @@ public partial class PlayerManager : Node
 		base._EnterTree();
 		Instance = this;
 		InitializePlayers();
+		AddChild(new ItemAnvilService());
+		AddChild(new MoeChess.Shards.ShardService { Name = "ShardService" });
 		GenerateRoundMatches(CurrentRound);
 	}
 
@@ -113,6 +133,7 @@ public partial class PlayerManager : Node
 		InitializePhysicalBoards();
 		AddChild(new NeutralItemLoot { Name = "NeutralItemLoot" });
 		AddChild(new ItemInventoryUI { Name = "ItemInventoryUI" });
+		AddChild(new MoeChess.Shards.ShardUI { Name = "ShardUI" });
 		CombatDebugPathDrawer.EnsureInstance(this);
 
 		if (MoeChess.Network.NetworkManager.Instance == null)
@@ -124,6 +145,7 @@ public partial class PlayerManager : Node
 
 	public override void _ExitTree()
 	{
+		_visitorTransfers.Clear();
 		if (Instance == this) Instance = null;
 		base._ExitTree();
 	}
@@ -217,7 +239,7 @@ public partial class PlayerManager : Node
 	public void EnsureLocalPlayerAvatar(int playerId)
 	{
 		var p = GetPlayer(playerId);
-		string targetScenePath = !string.IsNullOrEmpty(p?.AvatarScenePath)
+		string targetScenePath = MoeChess.Common.ResourceCache.IsResourcePath(p?.AvatarScenePath)
 			? p.AvatarScenePath
 			: "res://scenes/player_paimon.tscn";
 
@@ -230,6 +252,7 @@ public partial class PlayerManager : Node
 		{
 			_playerAvatar.Set("controllable", true);
 			_playerAvatar.Set("player_number", playerId);
+			_playerAvatar.Set("model_rotation_degrees", p?.AvatarRotation ?? Vector3.Zero);
 			return;
 		}
 
@@ -275,6 +298,7 @@ public partial class PlayerManager : Node
 			}
 
 			if (p != null && p.ModelScale > 0.001f) newAvatar.Set("model_scale", p.ModelScale);
+			newAvatar.Set("model_rotation_degrees", p?.AvatarRotation ?? Vector3.Zero);
 
 			if (newAvatar is CollisionObject3D co)
 			{
@@ -312,6 +336,7 @@ public partial class PlayerManager : Node
 		foreach (var p in defaults)
 		{
 			ItemInventory.SeedStarterItems(p);
+			ItemAnvilDefinition.Seed(p);
 			RegisterPlayer(p);
 		}
 	}
@@ -346,9 +371,29 @@ public partial class PlayerManager : Node
 	private void OnPlayerDataChanged(PlayerData player, string prop)
 	{
 		if (player == null) return;
+		if (prop == nameof(PlayerData.AvatarRotation))
+		{
+			if (player.Id == LocalPlayerId && _playerAvatar != null && GodotObject.IsInstanceValid(_playerAvatar))
+				_playerAvatar.Set("model_rotation_degrees", player.AvatarRotation);
+			if (_boards.TryGetValue(player.Id, out var homeBoard))
+				homeBoard.ApplyModelRotation(player.AvatarRotation, isVisitor: false);
+			if (IsInCombatRound)
+			{
+				foreach (var match in CurrentMatches)
+				{
+					if (match.VisitorPlayerId == player.Id && _boards.TryGetValue(match.HostPlayerId, out var visitedBoard))
+						visitedBoard.ApplyModelRotation(player.AvatarRotation, isVisitor: true);
+				}
+			}
+		}
 		if (_coalescePlayerDataChanges)
 		{
 			_pendingPlayerDataChanged.Add(player.Id);
+			return;
+		}
+		if (prop == nameof(PlayerData.ItemInventory))
+		{
+			EmitSignal(SignalName.PlayerInventoryUpdated, player.Id);
 			return;
 		}
 		if (prop == nameof(PlayerData.AvatarScenePath))
@@ -572,6 +617,7 @@ public partial class PlayerManager : Node
 			else _playerAvatar.Position = bCenter + HostModelPosition;
 			if (_playerAvatar.HasMethod("stop_movement")) _playerAvatar.Call("stop_movement");
 			_playerAvatar.Set("target_position", bCenter + HostModelPosition);
+			_avatarCurrentBoardId = LocalPlayerId;
 		}
 
 		// Focus camera immediately on local board
@@ -624,6 +670,7 @@ public partial class PlayerManager : Node
 			_playerAvatar.GlobalPosition = localCenter + HostModelPosition;
 			if (_playerAvatar.HasMethod("stop_movement")) _playerAvatar.Call("stop_movement");
 			_playerAvatar.Set("target_position", localCenter + HostModelPosition);
+			_avatarCurrentBoardId = LocalPlayerId;
 		}
 
 		// 4. Update models on all boards
@@ -778,6 +825,7 @@ public partial class PlayerManager : Node
 	// Round Matchmaking & Alternating Visiting System
 	public void GenerateRoundMatches(int round)
 	{
+		_visitorTransfers.Clear();
 		CurrentMatches.Clear();
 		_matchByPlayerFast.Clear();
 
@@ -1069,7 +1117,7 @@ public partial class PlayerManager : Node
 		var board = GetBoard(playerId);
 		if (player == null || IsSpectatingOnly(playerId) || board == null || board.PlayerHexField == null || board.PlayerBench == null) return;
 
-		int playerLvl = player.Level;
+		int playerLvl = player.MaxFieldUnits;
 		if (playerLvl <= 0) playerLvl = 1;
 
 		// 1. Count valid home units currently placed on PlayerHexField
@@ -1094,7 +1142,7 @@ public partial class PlayerManager : Node
 				if (fieldedCount >= playerLvl) break;
 
 				var unit = board.PlayerBench.Call("get_unit_at_slot", slot).AsGodotObject() as UnitBase;
-				if (unit == null || !GodotObject.IsInstanceValid(unit) || unit.IsQueuedForDeletion() || unit.Stats.IsDead) continue;
+				if (unit == null || !GodotObject.IsInstanceValid(unit) || unit.IsQueuedForDeletion() || unit.Stats.IsDead || ItemAnvilDefinition.IsAnvil(unit)) continue;
 				if (unit.IsEnemyUnit || (unit.OwningPlayerNumber != playerId && playerId > 0)) continue;
 
 				// Find first free hex (scanning back row 3 towards front row 0)
@@ -1138,12 +1186,14 @@ public partial class PlayerManager : Node
 
 				// Only unbench after successful placement on hex
 				board.PlayerBench.Call("unbench_unit", slot);
-
+				unit.CancelSnapTween();
+				var hexWorldPos = (Vector3)board.PlayerHexField.Call("get_hex_global_position", freeHex.X, freeHex.Y);
+				unit.GlobalPosition = hexWorldPos;
 				unit.BenchSlotIndex = -1;
 				unit.HexCoord = freeHex;
 				unit.CurrentState = UnitState.OnField;
 				unit.SetFacingNorth();
-				unit.RestingPosition = unit.GlobalPosition;
+				unit.RestingPosition = hexWorldPos;
 				if (unit.CombatAI != null)
 				{
 					unit.CombatAI.CurrentGridCoord = new Vector2I(-1, -1);
@@ -1225,6 +1275,7 @@ public partial class PlayerManager : Node
 			p.CreateFieldSnapshot();
 		}
 		p.CreateBenchSnapshot();
+		if (canSyncField) CaptureUnitItemPlacementReferences(playerId);
 	}
 
 	public void TakeAllBoardSnapshots()
@@ -1240,6 +1291,7 @@ public partial class PlayerManager : Node
 				p.CreateFieldSnapshot();
 			}
 			p.CreateBenchSnapshot();
+			if (canSyncField) CaptureUnitItemPlacementReferences(p.Id);
 		}
 		MoeChess.Network.NetworkManager.Instance?.MarkAllPlayerBoardsDirty();
 	}
@@ -1309,85 +1361,61 @@ public partial class PlayerManager : Node
 
 	private void ReturnVisitingFieldUnitsToHomeBoards()
 	{
-		foreach (var hostKvp in _boards)
+		try
 		{
-			var hostBoard = hostKvp.Value;
-			if (hostBoard == null || hostBoard.UnitsContainer == null || hostBoard.EnemyHexField == null) continue;
-
-			var candidates = new List<UnitBase>();
-			var hostUnits = UnitBase.GetUnitsForBoard(hostKvp.Key);
-			for (int i = 0; i < hostUnits.Count; i++)
+			foreach (var owner in _players.Values)
 			{
-				var u = hostUnits[i];
-				if (u == null || !GodotObject.IsInstanceValid(u) || u.IsQueuedForDeletion()) continue;
-				if (!u.IsEnemyUnit) continue;
-				if (u.CurrentState == UnitState.Benched || u.BenchSlotIndex >= 0) continue;
-				if (u.HexCoord.X < 0 || u.HexCoord.Y < 0) continue;
-				candidates.Add(u);
+				if (!owner.IsAlive || owner.DeployedUnits == null) continue;
+				var home = GetBoard(owner.Id);
+				if (home?.UnitsContainer == null || home.PlayerHexField == null) continue;
+				ulong consumed = 0;
+				foreach (var data in owner.DeployedUnits)
+				{
+					if (data == null || data.HexRow < 0 || data.HexRow >= 4 || data.HexCol < 0 || data.HexCol >= 9) continue;
+					ulong slot = 1UL << (data.HexRow * 9 + data.HexCol);
+					if ((consumed & slot) != 0) continue;
+					consumed |= slot;
+					var coord = new Vector2I(data.HexRow, data.HexCol);
+					if (!_visitorTransfers.TryGetValue((owner.Id, coord), out var transfer) || transfer.Home != home) continue;
+					var unit = transfer.Unit;
+					var host = transfer.Host;
+					if (!GodotObject.IsInstanceValid(unit) || unit.IsQueuedForDeletion() || unit.IsSummonedUnit || unit.Stats == null
+						|| !GodotObject.IsInstanceValid(host) || host.UnitsContainer == null || host.EnemyHexField == null
+						|| unit.GetParent() != host.UnitsContainer || unit.BoardId != host.BoardId || !unit.IsEnemyUnit
+						|| unit.OwningPlayerNumber != owner.Id || unit.CurrentState == UnitState.Benched || unit.BenchSlotIndex >= 0
+						|| unit.UnitName != transfer.Name || unit.Stats.star_lv != transfer.Star || data.StarLevel != transfer.Star
+						|| (data.UnitName != unit.UnitName && data.UnitId != (GameDatabase.GetUnit(unit.UnitName)?.Id ?? -1))) continue;
+					if (home.PlayerHexField.Call("get_unit_at_hex", coord.X, coord.Y).AsGodotObject() != null) continue;
+					var combatCoord = unit.HexCoord;
+					if (combatCoord.X < 0 || combatCoord.X >= 4 || combatCoord.Y < 0 || combatCoord.Y >= 9
+						|| host.EnemyHexField.Call("get_unit_at_hex", combatCoord.X, combatCoord.Y).AsGodotObject() != unit) continue;
+
+					host.EnemyHexField.Call("unplace_unit", combatCoord.X, combatCoord.Y);
+					unit.HexCoord = new Vector2I(-1, -1);
+					host.UnitsContainer.RemoveChild(unit);
+					unit.IsEnemyUnit = false;
+					unit.BoardId = home.BoardId;
+					unit.OwningPlayerNumber = owner.Id;
+					unit.OwningPlayerName = owner.Name;
+					home.UnitsContainer.AddChild(unit);
+					if ((bool)home.PlayerHexField.Call("place_unit", coord.X, coord.Y, unit))
+					{
+						unit.HexCoord = coord;
+						unit.CurrentState = UnitState.OnField;
+					}
+					else
+					{
+						home.UnitsContainer.RemoveChild(unit);
+						unit.IsEnemyUnit = true;
+						unit.BoardId = host.BoardId;
+						host.UnitsContainer.AddChild(unit);
+						host.EnemyHexField.Call("place_unit", combatCoord.X, combatCoord.Y, unit);
+						unit.HexCoord = combatCoord;
+					}
+				}
 			}
-
-			for (int i = 0; i < candidates.Count; i++)
-			{
-				var u = candidates[i];
-				var owner = GetPlayer(u.OwningPlayerNumber);
-				if (owner == null || !owner.IsAlive) continue;
-				var ownerBoard = GetBoard(owner.Id);
-				if (ownerBoard == null || ownerBoard.UnitsContainer == null || ownerBoard.PlayerHexField == null) continue;
-				if (HasHomeFieldUnit(ownerBoard, owner.Id, u)) continue;
-
-				var data = FindSnapshotFieldData(owner, u);
-				if (data == null) continue;
-				if (ownerBoard.PlayerHexField.Call("get_unit_at_hex", data.HexRow, data.HexCol).AsGodotObject() != null) continue;
-
-				hostBoard.EnemyHexField.Call("unplace_unit", u.HexCoord.X, u.HexCoord.Y);
-				u.HexCoord = new Vector2I(-1, -1);
-				bool leaveInPlace = false;
-				if (!leaveInPlace && u.GetParent() == hostBoard.UnitsContainer)
-				{
-					hostBoard.UnitsContainer.RemoveChild(u);
-				}
-				u.IsEnemyUnit = false;
-				u.BoardId = ownerBoard.BoardId;
-				u.OwningPlayerNumber = owner.Id;
-				u.OwningPlayerName = owner.Name;
-				if (!leaveInPlace)
-				{
-					ownerBoard.UnitsContainer.AddChild(u);
-				}
-				bool placed = (bool)ownerBoard.PlayerHexField.Call("place_unit", data.HexRow, data.HexCol, u);
-				if (placed)
-				{
-					u.HexCoord = new Vector2I(data.HexRow, data.HexCol);
-					u.CurrentState = UnitState.OnField;
-				}
-			}
 		}
-	}
-
-	private static bool HasHomeFieldUnit(PlayerBoard board, int ownerId, UnitBase candidate)
-	{
-		var boardUnits = UnitBase.GetUnitsForBoard(board.BoardId);
-		for (int i = 0; i < boardUnits.Count; i++)
-		{
-			var u = boardUnits[i];
-			if (u == null || !GodotObject.IsInstanceValid(u) || u.IsQueuedForDeletion()) continue;
-			if (u.IsEnemyUnit || u.OwningPlayerNumber != ownerId) continue;
-			if (u.Stats.star_lv != candidate.Stats.star_lv) continue;
-			if (u.UnitName == candidate.UnitName) return true;
-		}
-		return false;
-	}
-
-	private static UnitPlacementData FindSnapshotFieldData(PlayerData owner, UnitBase unit)
-	{
-		if (owner.DeployedUnits == null) return null;
-		for (int i = 0; i < owner.DeployedUnits.Count; i++)
-		{
-			var d = owner.DeployedUnits[i];
-			if (d.StarLevel != unit.Stats.star_lv) continue;
-			if (d.UnitName == unit.UnitName || d.UnitId == (GameDatabase.GetUnit(unit.UnitName)?.Id ?? 1)) return d;
-		}
-		return null;
+		finally { _visitorTransfers.Clear(); }
 	}
 
 	public void RestoreAllBoardsFromSnapshot()
@@ -1467,6 +1495,7 @@ public partial class PlayerManager : Node
 		if (CombatSimulationController.Instance?.IsStageLoopActive == true)
 		{
 			ClearStageFieldSnapshots();
+			_visitorTransfers.Clear();
 		}
 		else
 		{
@@ -1495,7 +1524,6 @@ public partial class PlayerManager : Node
 						board.DeployHomeUnits(p);
 						board.UpdateModels(false, p, null, _playerAvatar);
 						board.UpdateGoldInterest(p, null);
-						board.UpdateBoardLabel(p);
 						if (board.EnemyHexField is Node3D eh) eh.Visible = false;
 					}
 					else
@@ -1514,7 +1542,7 @@ public partial class PlayerManager : Node
 
 		{
 			UpdateCameraForCurrentPOV(immediate: true);
-			MoveAvatarToScoutedBoard(CurrentScoutedPlayerId);
+			MoveAvatarToScoutedBoard(CurrentScoutedPlayerId, forceReset: _avatarCurrentBoardId != LocalPlayerId && CurrentScoutedPlayerId == LocalPlayerId);
 		}
 
 		// Combine check immediately after recovering snapshots and deploying home units
@@ -1523,6 +1551,8 @@ public partial class PlayerManager : Node
 		}
 		{
 			TakeAllBoardSnapshots();
+			foreach (var p in _players.Values)
+				if (p.IsAlive) GameActions.EnforceTeamSizeCap(p.Id);
 		}
 
 		{
@@ -1537,6 +1567,7 @@ public partial class PlayerManager : Node
 
 	public void StartCombatRound(bool autoDeploy = true)
 	{
+		_visitorTransfers.Clear();
 		var sim = CombatSimulationController.Instance;
 		bool staged = sim?.IsStageLoopActive == true;
 		SaveCurrentAvatarScreenOffset();
@@ -1630,13 +1661,27 @@ public partial class PlayerManager : Node
 		{
 			CaptureStageFieldSnapshots();
 			SynergyManager.LockCombatSynergies(applyEffects: false);
-			// Visiting and scouting have separate destinations.
-			if (IsPlayerVisitorInMatch(LocalPlayerId)) ReturnHome(immediate: true);
+
 		}
 
 		// Snap camera to viewed board and place local avatar
 		UpdateCameraForCurrentPOV(immediate: true);
-		MoveAvatarToScoutedBoard(CurrentScoutedPlayerId);
+		bool localIsVisiting = IsPlayerVisitorInMatch(LocalPlayerId) && GetActiveBoardForScouting(LocalPlayerId) != LocalPlayerId;
+        if (staged && localIsVisiting)
+        {
+            if (CurrentScoutedPlayerId != LocalPlayerId)
+            {
+                CurrentScoutedPlayerId = LocalPlayerId;
+                RefreshHealthBarColors();
+                EmitSignal(SignalName.PlayerScouted, LocalPlayerId, GetPlayer(LocalPlayerId)?.Name ?? $"Player {LocalPlayerId}");
+            }
+            UpdateCameraForCurrentPOV(immediate: true);
+            MoveAvatarToScoutedBoard(LocalPlayerId, forceReset: true);
+        }
+        else if (localIsVisiting && CurrentScoutedPlayerId == LocalPlayerId)
+            MoveAvatarToScoutedBoard(LocalPlayerId, forceReset: true);
+        else
+            MoveAvatarToScoutedBoard(CurrentScoutedPlayerId, forceReset: false);
 
 		{
 			EmitSignal(SignalName.CombatPhaseChanged, "Countdown");
@@ -1677,7 +1722,7 @@ public partial class PlayerManager : Node
 			for (int i = 0; i < units.Count; i++)
 			{
 				var u = units[i];
-				if (u != null && GodotObject.IsInstanceValid(u) && !u.Stats.IsDead && u.CurrentState == UnitState.OnField && u.BoardId == b)
+				if (u != null && GodotObject.IsInstanceValid(u) && !u.Stats.IsDead && u.CurrentState == UnitState.OnField && u.HexCoord.X >= 0 && u.BoardId == b)
 				{
 					if (neutralHealth < 1f && u.IsEnemyUnit && u.OwningPlayerNumber == GetStageNeutralOwnerId(b))
 						u.Stats.health_current = Mathf.Max(1, Mathf.RoundToInt(u.Stats.health_total * neutralHealth));
@@ -1908,8 +1953,10 @@ public partial class PlayerManager : Node
 			FindBoardReferences();
 		}
 
-		// Save current avatar screen offset from the currently viewed board
-		SaveCurrentAvatarScreenOffset();
+		// Save only when leaving the board the avatar actually occupies.
+        int targetBoard = GetActiveBoardForScouting(targetPlayerId);
+        if (targetBoard != _avatarCurrentBoardId && _avatarCurrentBoardId == GetActiveBoardForScouting(CurrentScoutedPlayerId))
+            SaveCurrentAvatarScreenOffset();
 
 		CurrentScoutedPlayerId = targetPlayerId;
 		var targetPlayer = GetPlayer(targetPlayerId);
@@ -2056,7 +2103,19 @@ public partial class PlayerManager : Node
 		ArenaLightingController.ApplyBoardAtmosphere(sceneRoot, activeBoard, MoeChess.Settings.SettingsManager.Instance?.Current);
 	}
 
-	private void MoveAvatarToScoutedBoard(int targetPlayerId)
+    private void ResetAvatarToBoard(int targetBoardId, float targetYaw)
+    {
+        if (_playerAvatar == null || !GodotObject.IsInstanceValid(_playerAvatar)) FindBoardReferences();
+        if (_playerAvatar == null || !GodotObject.IsInstanceValid(_playerAvatar) || !_playerAvatar.IsInsideTree()) return;
+        Vector3 offset = targetYaw > 90f ? new Vector3(-HostModelPosition.X, 0f, -HostModelPosition.Z) : HostModelPosition;
+        _playerAvatar.GlobalPosition = GetBoardCenter(targetBoardId) + offset;
+        if (_playerAvatar.HasMethod("stop_movement")) _playerAvatar.Call("stop_movement");
+        _playerAvatar.Set("target_position", _playerAvatar.GlobalPosition);
+        _avatarCurrentBoardId = targetBoardId;
+        _savedAvatarScreenOffset = new Vector2(HostModelPosition.X, HostModelPosition.Z);
+    }
+
+	private void MoveAvatarToScoutedBoard(int targetPlayerId, bool forceReset = false)
 	{
 		if (_playerAvatar == null || !GodotObject.IsInstanceValid(_playerAvatar))
 		{
@@ -2066,7 +2125,13 @@ public partial class PlayerManager : Node
 
 		int activeBoardId = GetActiveBoardForScouting(targetPlayerId);
 		float targetYaw = GetYawForPlayerScouting(targetPlayerId);
-		Vector3 targetBoardCenter = GetBoardCenter(activeBoardId);
+		if (!forceReset && _avatarCurrentBoardId == activeBoardId) return;
+        if (forceReset)
+        {
+            ResetAvatarToBoard(activeBoardId, targetYaw);
+            return;
+        }
+        Vector3 targetBoardCenter = GetBoardCenter(activeBoardId);
 
 		float targetLocalX = (targetYaw > 90f) ? -_savedAvatarScreenOffset.X : _savedAvatarScreenOffset.X;
 		float targetLocalZ = (targetYaw > 90f) ? -_savedAvatarScreenOffset.Y : _savedAvatarScreenOffset.Y;
@@ -2080,6 +2145,7 @@ public partial class PlayerManager : Node
 		_playerAvatar.GlobalPosition = visitPos;
 		if (_playerAvatar.HasMethod("stop_movement")) _playerAvatar.Call("stop_movement");
 		_playerAvatar.Set("target_position", visitPos);
+        _avatarCurrentBoardId = activeBoardId;
 	}
 
 	public void FocusCameraOnBoard(int boardId, float yaw = 0f, bool immediate = false)
@@ -2190,6 +2256,8 @@ public partial class PlayerManager : Node
 
 		if (!player.IsAlive)
 		{
+			for (int row = 0; row < 4; row++)
+				for (int col = 0; col < 9; col++) _visitorTransfers.Remove((playerId, new Vector2I(row, col)));
 			GD.Print($"[PlayerManager] Player {player.Name} has been ELIMINATED!");
 			var net = MoeChess.Network.NetworkManager.Instance;
 			if (net != null)
@@ -2331,6 +2399,16 @@ public partial class PlayerManager : Node
 				{
 					animPlayer.Play(idleAnim, 0.25f);
 				}
+				else if (string.IsNullOrEmpty(idleAnim) && animPlayer.IsPlaying())
+				{
+					string currentAnim = animPlayer.CurrentAnimation.ToString().Replace("_", "").Replace("-", "").Replace(" ", "");
+					if ((currentAnim.StartsWith("walk", StringComparison.OrdinalIgnoreCase) &&
+						!currentAnim.StartsWith("walkstop", StringComparison.OrdinalIgnoreCase)) ||
+						currentAnim.StartsWith("run", StringComparison.OrdinalIgnoreCase))
+					{
+						animPlayer.Stop();
+					}
+				}
 			}
 		}
 	}
@@ -2360,6 +2438,8 @@ public partial class PlayerManager : Node
 	{
 		UnitDragController.Instance?.CancelDrag();
 		NeutralItemLoot.Instance?.Clear();
+		ItemAnvilService.Instance?.Clear();
+		MoeChess.Shards.ShardService.Instance?.Clear();
 		CurrentRound = 1;
 		IsGameOver = false;
 		MatchWinnerId = 0;
@@ -2379,17 +2459,20 @@ public partial class PlayerManager : Node
 			p.ShopOffers = Array.Empty<string>();
 			p.ShopBought = Array.Empty<bool>();
 			ItemInventory.SeedStarterItems(p);
+			p.Shards.Clear();
 			p.PersistentCounters.Clear();
 			p.PersistentProperties.Clear();
 			p.ResetRoundCounters();
 			p.DeployedUnits.Clear();
 			p.BenchUnits.Clear();
+			ItemAnvilDefinition.Seed(p);
 			p.SnapshotDeployedUnits = null;
 			p.SnapshotBenchUnits = null;
 			var b = GetBoard(p.Id);
 			if (b != null)
 			{
 				b.ClearAllUnits();
+				b.DeployHomeUnits(p);
 				b.UpdateModels(false, p, null, _playerAvatar);
 				b.UpdateBoardLabel(p);
 				b.UpdateGoldInterest(p, null);
@@ -2397,6 +2480,7 @@ public partial class PlayerManager : Node
 		}
 
 		ReturnHome(immediate: true);
+        ResetAvatarToBoard(LocalPlayerId, 0f);
 		EmitPlayersUpdated();
 	}
 }

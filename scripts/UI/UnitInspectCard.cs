@@ -13,8 +13,10 @@ public partial class UnitInspectCard : CanvasLayer
 	private Label _originTraitLabel;
 	private ProgressBar _hpBar;
 	private Label _hpText;
+	private Label _hpBonusLabel;
 	private ProgressBar _mpBar;
 	private Label _mpText;
+	private Label _mpBonusLabel;
 	private StyleBoxFlat _mpStyle;
 
 	// Combat stats
@@ -28,19 +30,34 @@ public partial class UnitInspectCard : CanvasLayer
 	private Label _msLabel;
 	private Label _magicDmgDealtLabel;
 	private Label _physDmgDealtLabel;
+	private Label _adBonusLabel, _apBonusLabel, _armorBonusLabel, _mrBonusLabel, _asBonusLabel, _critBonusLabel;
 
 	// Ability & Extra
 	private Label _abilityTitleLabel;
 	private RichTextLabel _abilityDescLabel;
+	private static readonly StyleBoxFlat FilledItemSlot = CreateItemSlotStyle(new Color(0.08f, 0.09f, 0.13f, 0.94f));
+	private static readonly StyleBoxFlat EmptyItemSlot = CreateItemSlotStyle(new Color(0.03f, 0.04f, 0.06f, 0.45f));
+	private static StyleBoxFlat CreateItemSlotStyle(Color background) => new()
+	{
+		BgColor = background,
+		BorderColor = new Color(0.66f, 0.56f, 0.34f, 0.8f),
+		BorderWidthLeft = 1, BorderWidthTop = 1, BorderWidthRight = 1, BorderWidthBottom = 1,
+		ContentMarginLeft = 0, ContentMarginTop = 0, ContentMarginRight = 0, ContentMarginBottom = 0
+	};
 	private HBoxContainer _itemControls;
+	private HBoxContainer _recommendedRow;
+	private HBoxContainer _recommendedControls;
+	private string _recommendedRole = "";
 	private string _itemControlsSignature = "";
 	private Label _statusLabel;
 	private Label _buffsLabel;
 	private Button _sellButton;
 	private float _dynamicStatsTimer;
 
+	public static UnitInspectCard Instance { get; private set; }
 	public UnitBase InspectedUnit { get; private set; }
 	public bool IsCardVisible => _cardPanel != null && _cardPanel.Visible;
+	public bool BlocksItemPreview(Vector2 position) => IsCardVisible && _cardPanel?.GetGlobalRect().HasPoint(position) == true;
 	public PanelContainer CardPanel => _cardPanel;
 	public ProgressBar HpBar => _hpBar;
 	public ProgressBar MpBar => _mpBar;
@@ -51,13 +68,21 @@ public partial class UnitInspectCard : CanvasLayer
 
 	public override void _Ready()
 	{
+		Instance = this;
 		Layer = 10; // Top overlay
 		BuildUI();
 		HideCard();
 	}
 
+	public override void _ExitTree()
+	{
+		if (Instance == this) Instance = null;
+		base._ExitTree();
+	}
+
 	public override void _Input(InputEvent @event)
 	{
+		if (ShopUI.Instance?.IsHoldingCard == true && @event is InputEventMouse) return;
 		if (!IsCardVisible) return;
 
 		// Close inspect card when clicking LMB outside its panel
@@ -160,7 +185,8 @@ public partial class UnitInspectCard : CanvasLayer
 		hpBox.AddThemeConstantOverride("separation", 3);
 		_hpText = new Label { Text = "HP: 650 / 650", Modulate = new Color(0.4f, 0.95f, 0.5f) };
 		_hpText.AddThemeFontSizeOverride("font_size", 15);
-		hpBox.AddChild(_hpText);
+		_hpBonusLabel = BonusLabel(new Color("#33D959"));
+		var hpHeading = new HBoxContainer(); hpHeading.AddChild(_hpText); hpHeading.AddChild(_hpBonusLabel); hpBox.AddChild(hpHeading);
 
 		_hpBar = new ProgressBar { CustomMinimumSize = new Vector2(0, 18), ShowPercentage = false, MaxValue = 650, Value = 650 };
 		var hpStyle = new StyleBoxFlat { BgColor = new Color(0.15f, 0.75f, 0.32f), CornerRadiusTopLeft = 0, CornerRadiusTopRight = 0, CornerRadiusBottomLeft = 0, CornerRadiusBottomRight = 0 };
@@ -174,7 +200,8 @@ public partial class UnitInspectCard : CanvasLayer
 		mpBox.AddThemeConstantOverride("separation", 3);
 		_mpText = new Label { Text = "Mana: 0 / 100", Modulate = new Color(0.4f, 0.75f, 1.0f) };
 		_mpText.AddThemeFontSizeOverride("font_size", 15);
-		mpBox.AddChild(_mpText);
+		_mpBonusLabel = BonusLabel(new Color("#77c4ff"));
+		var mpHeading = new HBoxContainer(); mpHeading.AddChild(_mpText); mpHeading.AddChild(_mpBonusLabel); mpBox.AddChild(mpHeading);
 
 		_mpBar = new ProgressBar { CustomMinimumSize = new Vector2(0, 15), ShowPercentage = false, MaxValue = 100, Value = 0 };
 		_mpStyle = new StyleBoxFlat { BgColor = new Color(0.2f, 0.55f, 0.95f), CornerRadiusTopLeft = 0, CornerRadiusTopRight = 0, CornerRadiusBottomLeft = 0, CornerRadiusBottomRight = 0 };
@@ -200,13 +227,19 @@ public partial class UnitInspectCard : CanvasLayer
 		_msLabel = new Label { Text = "Move Spd: 5.0" };
 		_magicDmgDealtLabel = new Label { Text = "magic dmg dealt: 0.00" };
 		_physDmgDealtLabel = new Label { Text = "phys dmg dealt: 0.00" };
+		_adBonusLabel = BonusLabel(new Color("#ff7777"));
+		_apBonusLabel = BonusLabel(new Color("#77c4ff"));
+		_armorBonusLabel = BonusLabel(new Color("#ffdd44"));
+		_mrBonusLabel = BonusLabel(new Color("#55ffff"));
+		_asBonusLabel = BonusLabel(new Color("#97b9d2"));
+		_critBonusLabel = BonusLabel(Colors.White);
 
-		var statLabels = new[] { _adLabel, _apLabel, _armorLabel, _mrLabel, _asLabel, _critLabel, _rangeLabel, _msLabel, _magicDmgDealtLabel, _physDmgDealtLabel };
-		foreach (var lbl in statLabels)
+		var statRows = new (Label Total, Label Bonus)[]
 		{
-			lbl.AddThemeFontSizeOverride("font_size", 14);
-			grid.AddChild(lbl);
-		}
+			(_adLabel,_adBonusLabel), (_apLabel,_apBonusLabel), (_armorLabel,_armorBonusLabel), (_mrLabel,_mrBonusLabel),
+			(_asLabel,_asBonusLabel), (_critLabel,_critBonusLabel), (_rangeLabel,null), (_msLabel,null), (_magicDmgDealtLabel,null), (_physDmgDealtLabel,null)
+		};
+		foreach (var (total, bonus) in statRows) grid.AddChild(StatRow(total, bonus));
 		vbox.AddChild(grid);
 
 		vbox.AddChild(new HSeparator());
@@ -239,6 +272,16 @@ public partial class UnitInspectCard : CanvasLayer
 		_itemControls = new HBoxContainer();
 		_itemControls.AddThemeConstantOverride("separation", 4);
 		vbox.AddChild(_itemControls);
+		_recommendedRow = new HBoxContainer { Visible = false };
+		_recommendedRow.AddThemeConstantOverride("separation", 6);
+		var recLabel = new Label { Text = "Recommended:", VerticalAlignment = VerticalAlignment.Center };
+		recLabel.AddThemeFontSizeOverride("font_size", 12);
+		recLabel.AddThemeColorOverride("font_color", UiTokens.GetColor(recLabel, UiTokens.TextSecondary));
+		_recommendedRow.AddChild(recLabel);
+		_recommendedControls = new HBoxContainer();
+		_recommendedControls.AddThemeConstantOverride("separation", 4);
+		_recommendedRow.AddChild(_recommendedControls);
+		vbox.AddChild(_recommendedRow);
 		vbox.AddChild(_statusLabel);
 		vbox.AddChild(_buffsLabel);
 
@@ -285,14 +328,15 @@ public partial class UnitInspectCard : CanvasLayer
 		if (InspectedUnit != null && GodotObject.IsInstanceValid(InspectedUnit))
 		{
 			var unitToSell = InspectedUnit;
-			HideCard();
-			GameActions.SellUnit(unitToSell);
+			if (GameActions.SellUnit(unitToSell)) HideCard();
 		}
 	}
 
 	public void DisplayUnit(UnitBase unit)
 	{
 		if (unit == null || !GodotObject.IsInstanceValid(unit)) return;
+		int localId = UnitDragController.Instance?.LocalPlayerId ?? PlayerManager.Instance?.LocalPlayerId ?? 1;
+		if (!ItemAnvilDefinition.CanInteract(unit, localId)) return;
 		BuildUI();
 
 		InspectedUnit = unit;
@@ -308,11 +352,7 @@ public partial class UnitInspectCard : CanvasLayer
 		_ownerLabel.Text = UIHelper.WrapText(_ownerLabel, $"Owner: {ownerStr}", 440f);
 		_ownerLabel.Modulate = unit.IsEnemyUnit ? new Color(1.0f, 0.45f, 0.45f) : new Color(0.35f, 0.85f, 1.0f);
 
-		// Origins & Traits
-		string originStr = stats.unit_origins.Length > 0 ? string.Join(", ", stats.unit_origins) : "None";
-		string traitStr = stats.unit_traits.Length > 0 ? string.Join(", ", stats.unit_traits) : "None";
-		string originTraitRaw = $"Role: {stats.unit_role}  |  Origin: [{originStr}]  |  Trait: [{traitStr}]";
-		_originTraitLabel.Text = UIHelper.WrapText(_originTraitLabel, originTraitRaw, 440f);
+		RefreshOriginTraits();
 
 		// Health, Mana, Combat Stats, Status
 		UpdateDynamicStats();
@@ -385,12 +425,13 @@ public partial class UnitInspectCard : CanvasLayer
 		// Health & Mana in real time
 		_hpBar.MaxValue = Mathf.Max(1, stats.health_total);
 		_hpBar.Value = Mathf.Clamp(stats.health_current, 0, stats.health_total);
-		string bonusHpStr = stats.health_gained_bonus > 0 ? $" (+{stats.health_gained_bonus})" : "";
-		_hpText.Text = $"HP: {Mathf.RoundToInt(stats.health_current)} / {stats.health_total}{bonusHpStr}";
+		_hpText.Text = $"HP: {Mathf.RoundToInt(stats.health_current)} / {stats.health_total}";
+		SetBonus(_hpBonusLabel, stats.ItemHealthBonus);
 
 		_mpBar.MaxValue = Mathf.Max(1, stats.mana_total);
 		_mpBar.Value = Mathf.Clamp(stats.mana_current, 0, stats.mana_total);
 		_mpText.Text = $"Mana: {stats.mana_current} / {stats.mana_total} (Start: {stats.mana_starting})";
+		SetBonus(_mpBonusLabel, stats.ItemStartingManaBonus);
 		if (_mpStyle != null)
 		{
 			_mpStyle.BgColor = stats.IsReaved ? CombatUiStyle.BarManaFillReaved : new Color(0.2f, 0.55f, 0.95f);
@@ -401,11 +442,17 @@ public partial class UnitInspectCard : CanvasLayer
 		int mrRed = Mathf.RoundToInt((1f - UnitStats.GetMagicResMultiplier(stats.magicres)) * 100f);
 
 		_adLabel.Text = $"ATK DMG: {stats.atk_dmg}";
+		SetBonus(_adBonusLabel, stats.ItemAttackBonus);
 		_apLabel.Text = $"AP: {stats.ap}";
+		SetBonus(_apBonusLabel, stats.ItemAbilityBonus);
 		_armorLabel.Text = $"Armor: {stats.armor} ({armorRed}%)";
+		SetBonus(_armorBonusLabel, stats.ItemArmorBonus);
 		_mrLabel.Text = $"Magic Res: {stats.magicres} ({mrRed}%)";
+		SetBonus(_mrBonusLabel, stats.ItemMagicResistBonus);
 		_asLabel.Text = $"Atk Spd: {stats.GetEffectiveAttackSpeed():F2}";
-		_critLabel.Text = $"Crit: {stats.crit_ch * 100:F0}% ({stats.crit_dmg:F1}x)";
+		SetBonus(_asBonusLabel, stats.ItemAttackSpeedBonus, percent: true);
+		_critLabel.Text = $"Crit: {stats.crit_ch * 100:F0}% ({stats.EffectiveCritDamage:F2}x)";
+		SetBonus(_critBonusLabel, stats.ItemCritChanceBonus, percent: true);
 		_rangeLabel.Text = stats.range <= 1 ? "Range: 1 Hex (Melee)" : $"Range: {stats.range} Hexes";
 		_msLabel.Text = $"Move Spd: {stats.ms:F1}";
 		if (_magicDmgDealtLabel != null)
@@ -443,13 +490,13 @@ public partial class UnitInspectCard : CanvasLayer
 		// Status & Buffs in real time with remaining duration (0.00)
 		var activeStatuses = InspectedUnit.ActiveStatuses;
 		string statusBulletStr = activeStatuses != null && activeStatuses.Count > 0
-			? string.Join("\n", System.Linq.Enumerable.Select(activeStatuses, s => float.IsPositiveInfinity(s.Duration) ? $"- {s.Name} (∞)" : $"- {s.Name} ({Mathf.Max(0f, s.Duration):F2})"))
+			? string.Join("\n", System.Linq.Enumerable.Select(activeStatuses, s => float.IsPositiveInfinity(s.Duration) ? $"- {s.Name}" : $"- {s.Name} ({Mathf.Max(0f, s.Duration):F2})"))
 			: "- None";
 		_statusLabel.Text = UIHelper.WrapText(_statusLabel, $"Status:\n{statusBulletStr}", 352f);
 
 		var activeBuffs = InspectedUnit.ActiveBuffs;
 		string buffBulletStr = activeBuffs != null && activeBuffs.Count > 0
-			? string.Join("\n", System.Linq.Enumerable.Select(activeBuffs, b => float.IsPositiveInfinity(b.Duration) ? $"- {b.Name} (∞)" : $"- {b.Name} ({Mathf.Max(0f, b.Duration):F2})"))
+			? string.Join("\n", System.Linq.Enumerable.Select(activeBuffs, b => float.IsPositiveInfinity(b.Duration) ? $"- {b.Name}" : $"- {b.Name} ({Mathf.Max(0f, b.Duration):F2})"))
 			: "- None";
 		if (_buffsLabel != null)
 		{
@@ -490,6 +537,14 @@ public partial class UnitInspectCard : CanvasLayer
 		}
 
 		_sellButton.Visible = true;
+		if (ItemAnvilDefinition.IsAnvil(InspectedUnit))
+		{
+			bool offerActive = ShopUI.Instance?.HasActiveAnvilOffer == true;
+			_sellButton.Disabled = offerActive;
+			_sellButton.Text = offerActive ? "Finish active item selection first" : "Sell Item Anvil (Choose Tier-1 Item)";
+			_sellButton.TooltipText = offerActive ? "Choose an item from the current anvil selector first." : "";
+			return;
+		}
 		int sellRefund = InspectedUnit.GetSellPrice();
 
 		// Unit is on hex field if OnField or placed on hex grid (not benched)
@@ -513,47 +568,116 @@ public partial class UnitInspectCard : CanvasLayer
 		}
 	}
 
+	private void RefreshOriginTraits()
+	{
+		var stats = InspectedUnit.Stats;
+		var origins = new List<string>(stats.unit_origins);
+		var traits = new List<string>(stats.unit_traits);
+		var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (string name in origins) seen.Add(SynergyTable.NormalizeId(name));
+		foreach (string name in traits) seen.Add(SynergyTable.NormalizeId(name));
+		foreach (int itemId in stats.items)
+		{
+			string granted = GameDatabase.GetItem(itemId)?.GrantsSynergy;
+			if (string.IsNullOrWhiteSpace(granted)) continue;
+			var synergy = SynergyTable.Get(granted);
+			if (synergy == null || !seen.Add(SynergyTable.NormalizeId(granted))) continue;
+			(synergy.Type == SynergyType.Origin ? origins : traits).Add(synergy.Name);
+		}
+		string originStr = origins.Count > 0 ? string.Join(", ", origins) : "None";
+		string traitStr = traits.Count > 0 ? string.Join(", ", traits) : "None";
+		_originTraitLabel.Text = UIHelper.WrapText(_originTraitLabel, $"Role: {stats.unit_role}  |  Origin: [{originStr}]  |  Trait: [{traitStr}]", 440f);
+	}
+
 	private void RefreshItemControls()
 	{
 		var unit = InspectedUnit;
-		if (_itemControls == null || !GodotObject.IsInstanceValid(unit))
-			return;
-
-		var network = MoeChess.Network.NetworkManager.Instance;
-		bool canEdit = network?.CanEditUnitItems(unit) == true;
-		string signature = $"{unit.GetInstanceId()}:{canEdit}:{string.Join(",", unit.Stats.items)}";
+		if (_itemControls == null || !GodotObject.IsInstanceValid(unit)) return;
+		string signature = $"{unit.GetInstanceId()}:{string.Join(",", unit.Stats.items)}:{unit.Stats.unit_role}:{unit.Cost}";
 		if (signature == _itemControlsSignature) return;
 		_itemControlsSignature = signature;
+		RefreshOriginTraits();
 		foreach (Node child in _itemControls.GetChildren())
 		{
 			_itemControls.RemoveChild(child);
 			child.QueueFree();
 		}
-
-		for (int slot = 0; slot < unit.Stats.items.Length; slot++)
+		_itemControls.Visible = !ItemAnvilDefinition.IsAnvil(unit) && unit.Cost > 0;
+		for (int slot = 0; _itemControls.Visible && slot < 3; slot++)
 		{
-			if (GameDatabase.GetItem(unit.Stats.items[slot]) is not { } item)
+			int itemId = unit.Stats.items[slot];
+			var slotPanel = new PanelContainer
 			{
-				_itemControls.AddChild(new Button
-				{
-					Disabled = true,
-					CustomMinimumSize = new Vector2(48f, 48f),
-					TooltipText = "Empty item slot"
-				});
-				continue;
-			}
-
-			int index = slot;
-			var button = ItemIconButton.Create(item, action: canEdit ? "Click to return to inventory." : "");
-			button.Disabled = !canEdit;
-			button.Pressed += () =>
-			{
-				if (unit.GetEquipmentTarget(out var hex, out int benchSlot))
-					network?.RequestUnequipItem(unit.OwningPlayerNumber, hex, benchSlot, index);
-				RefreshItemControls();
+				CustomMinimumSize = Vector2.One * ItemInventoryUI.ItemIconSize,
+				CustomMaximumSize = Vector2.One * ItemInventoryUI.ItemIconSize,
+				Size = Vector2.One * ItemInventoryUI.ItemIconSize,
+				MouseFilter = Control.MouseFilterEnum.Ignore
 			};
-			_itemControls.AddChild(button);
+			slotPanel.AddThemeStyleboxOverride("panel", itemId > 0 ? FilledItemSlot : EmptyItemSlot);
+			var icon = new TextureRect
+			{
+				SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+				SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+				Texture = ItemCatalog.GetIcon(itemId),
+				ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+				StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+				MouseFilter = itemId > 0 ? Control.MouseFilterEnum.Stop : Control.MouseFilterEnum.Ignore,
+				TooltipText = ""
+			};
+			if (itemId > 0)
+			{
+				icon.SetMeta("item_id", itemId);
+				icon.SetMeta("item_owner_unit", unit.GetInstanceId());
+				icon.SetMeta("item_slot", slot);
+			}
+			slotPanel.AddChild(icon);
+			_itemControls.AddChild(slotPanel);
 		}
+		_recommendedRow.Visible = !ItemAnvilDefinition.IsAnvil(unit) && unit.Cost > 0;
+		if (_recommendedRow.Visible && (_recommendedRole != (unit.Stats.unit_role ?? "") || _recommendedControls.GetChildCount() == 0))
+		{
+			_recommendedRole = unit.Stats.unit_role ?? "";
+			foreach (Node child in _recommendedControls.GetChildren())
+			{
+				_recommendedControls.RemoveChild(child);
+				child.QueueFree();
+			}
+			foreach (int recId in ItemCatalog.GetRecommendedItems(unit.Stats.unit_role))
+			{
+				var icon = new TextureRect
+				{
+					CustomMinimumSize = Vector2.One * 28f,
+					Texture = ItemCatalog.GetIcon(recId),
+					ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+					StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+					MouseFilter = Control.MouseFilterEnum.Stop
+				};
+				icon.SetMeta("item_id", recId);
+				_recommendedControls.AddChild(icon);
+			}
+		}
+	}
+	private static HBoxContainer StatRow(Label total, Label bonus)
+	{
+		total.AddThemeFontSizeOverride("font_size", 14);
+		var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+		row.AddChild(total);
+		if (bonus != null) row.AddChild(bonus);
+		return row;
+	}
+
+	private static Label BonusLabel(Color color)
+	{
+		var label = new Label { Visible = false, Modulate = color, SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin };
+		label.AddThemeFontSizeOverride("font_size", 14);
+		return label;
+	}
+
+	private static void SetBonus(Label label, float value, bool percent = false)
+	{
+		if (label == null) return;
+		label.Visible = Mathf.Abs(value) > 0.0001f;
+		label.Text = !label.Visible ? "" : percent ? $" (+{value:P0})" : $" (+{value:0.##})";
 	}
 	public void HideCard()
 	{

@@ -41,14 +41,14 @@ public partial class SuigintouUnit : ChampionUnit
 
 		int featherCount = ByStar(3, 4, 6);
 
-		float damagePerFeather = UnitAbilities.GetDefinition(AbilityId)?.CalculateDamage(this) ?? 0f;
+		float damagePerFeather = SuigintouAbility.CalculateDamage(this);
 
 		LaunchMissileVolley(
 			ctx,
 			missileCount: featherCount,
 			damagePerMissile: damagePerFeather,
-			projectileSfx: "slash",
-			impactSfx: "slash",
+			projectileVfx: "slash",
+			impactVfx: "slash",
 			speed: 22.0f,
 			arcHeight: 1.2f,
 			initialDelay: 0.35f,
@@ -82,7 +82,7 @@ public class SuigintouDefinition : UnitDefinition
 		AbilityId = SuigintouAbility.AbilityId;
 		damage_point_ratio = 0.35f;
 		projectile_speed = 20.0f;
-		sfx_projectile = "slash";
+		vfx_projectile = "slash";
 
 		ModelScale = 0.0025f;
 
@@ -136,13 +136,14 @@ public class SuigintouAbility : UnitAbilityDefinition
 		};
 
 		return formatted
+			.Replace("{damage_type}", "[color=#77c4ff]magic damage[/color]")
 			.Replace("{feather_count}", $"[color=#b388ff]{count}[/color]")
 			.Replace("{damage_per_feather}", $"[color=#b388ff]{dmgBase + apBonus}[/color]")
 			.Replace("{base_dmg}", $"[color=#b388ff]60/90/140[/color]")
 			.Replace("{ap_ratio}", $"[color=#b388ff]40/60/80%[/color]");
 	}
 
-	public override float CalculateDamage(UnitBase caster)
+	public static float CalculateDamage(UnitBase caster)
 	{
 		int star = UnitBase.GetLevel(caster);
 
@@ -170,18 +171,9 @@ public class SuigintouAbility : UnitAbilityDefinition
 		Id = AbilityId;
 		Name = "Black Feathers";
 		Description = "Suigintou launches a barrage of {feather_count} black feather darts, each dealing {damage_per_feather} {damage_type} upon impact.\n\nBase Damage per Feather: {base_dmg}\nAP Ratio: {ap_ratio} of Ability Power";
-		TargetType = "targeted";
-		CanCrit = false;
+		RequiresTarget = true;
 		Range = 4.0f;
 		CastTime = 0.6f;
-		IsDamagingAbility = false;
-		DamageType = DamageType.Magical;
-		BaseDamage = 60;
-		ScaleBaseDamageWithStar = false;
-		TargetLimit = 1;
-
 		Icon = "suigintou_penn_yumao.png";
-		ImpactDelay = 0.35f;
-		ImpactTrigger = "projectile_hit";
 	}
 }

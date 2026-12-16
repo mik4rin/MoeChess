@@ -1,0 +1,23 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/Units/ItemAnvilUnit.cs" id="1"]
+[ext_resource type="PackedScene" path="res://assets/effects/summon/shaman_totem.tscn" id="2"]
+
+[sub_resource type="CapsuleShape3D" id="Shape"]
+radius = 0.5
+height = 2.0
+
+[node name="ItemAnvil" type="CharacterBody3D"]
+collision_layer = 4
+collision_mask = 5
+script = ExtResource("1")
+UnitName = "Item Anvil"
+Cost = 0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+position = Vector3(0, 1, 0)
+shape = SubResource("Shape")
+
+[node name="VisualModel" type="Node3D" parent="."]
+
+[node name="AnvilModel" parent="VisualModel" instance=ExtResource("2")]

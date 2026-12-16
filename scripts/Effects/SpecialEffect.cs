@@ -9,7 +9,7 @@ public enum EffectBasisMode
 	WorldFixed    // Maintains world orientation (e.g. ground decals, static fields)
 }
 
-public enum SfxUnitRole
+public enum VfxUnitRole
 {
 	None,
 	Source,
@@ -30,30 +30,34 @@ public abstract partial class SpecialEffect : Node3D
 		set
 		{
 			_duration = value;
-			ApplyAnimationDurationAndLoop();
+			if (!_isResetting && !IsPooled && IsInsideTree()) ApplyAnimationDurationAndLoop();
 		}
 	}
 	private float _duration = 1.5f;
 
 	[Export] public bool NoDuration { get; set; } = false;
-	[Export] public string SfxId { get; set; } = "";
+	[Export] public string VfxId { get; set; } = "";
 	[Export] public bool Mui { get; set; } = false;
 	[Export] public bool FollowTarget { get; set; } = true;
+	[Export] public bool AttachToBone { get; set; } = false;
 	[Export] public bool EndOnTargetDeath { get; set; } = true;
 	[Export] public Vector3 Offset { get; set; } = Vector3.Zero;
-	public SfxSpawnOffset? SpawnOffsetConfig { get; set; } = null;
+	public VfxSpawnOffset? SpawnOffsetConfig { get; set; } = null;
 	[Export] public bool AutoFreeOnEnd { get; set; } = true;
 
-	// Optional child SFX that follows this effect.
-	public string TrailSfx { get; set; } = "";
-	public Vector3 TrailSfxScale { get; set; } = Vector3.One;
-	public Color TrailSfxColor { get; set; } = default;
-	public StarTrailProfile TrailSfxProfile { get; set; }
+	// Optional child VFX that follows this effect.
+	public string TrailVfx { get; set; } = "";
+	public Vector3 TrailVfxScale { get; set; } = Vector3.One;
+	public Color TrailVfxColor { get; set; } = default;
+	public StarTrailProfile TrailVfxProfile { get; set; }
 	private bool _childEnteredConnected;
+	private bool _isResetting;
+	private bool _hasCollectedOnce;
+	private bool _suppressChildEntered;
 
 
 
-	private Node3D _trailSfxNode;
+	private Node3D _trailVfxNode;
 
 	[Export]
 	public bool LoopAnimation
@@ -62,7 +66,7 @@ public abstract partial class SpecialEffect : Node3D
 		set
 		{
 			_loopAnimation = value;
-			ApplyAnimationDurationAndLoop();
+			if (!_isResetting && !IsPooled && IsInsideTree()) ApplyAnimationDurationAndLoop();
 		}
 	}
 	private bool _loopAnimation = true;
@@ -76,7 +80,7 @@ public abstract partial class SpecialEffect : Node3D
 		set
 		{
 			_animSpd = value <= 0.001f ? 1.0f : value;
-			ApplyAnimationDurationAndLoop();
+			if (!_isResetting && !IsPooled && IsInsideTree()) ApplyAnimationDurationAndLoop();
 		}
 	}
 	private float _animSpd = 1.0f;
@@ -132,7 +136,7 @@ public abstract partial class SpecialEffect : Node3D
 	public Action OnFinished { get; set; }
 	public bool IsFinished => _isEnding;
 
-	// Unified 3D hitbox and hit events shared across all SFX types
+	// Unified 3D hitbox and hit events shared across all VFX types
 	private Action<Node3D> _hitTarget;
 	private Action<UnitBase, UnitBase> _hitUnit;
 
@@ -159,15 +163,15 @@ public abstract partial class SpecialEffect : Node3D
 	protected bool HasHitListeners => _hitTarget != null || _hitUnit != null;
 	protected virtual bool HandlesOwnHitDetection => false;
 	protected virtual bool HasGameplayTickLogic => HasHitListeners || HandlesOwnHitDetection || OnFinished != null;
-	internal bool HoldRoundAura => this is AuraEffect && !HasGameplayTickLogic;
+	internal bool HoldRoundAura => this is SceneEffect && !HasGameplayTickLogic;
 
-	// Optional explicit hitbox override from SfxOptions.
-	public SfxHitbox? CustomHitbox { get; set; } = null;
+	// Optional explicit hitbox override from VfxOptions.
+	public VfxHitbox? CustomHitbox { get; set; } = null;
 
 	// Auto-measured local-space hitbox from VFX meshes.
-	public SfxHitbox ResolvedBaseHitbox { get; set; } = default;
+	public VfxHitbox ResolvedBaseHitbox { get; set; } = default;
 
-	// Cooldown between repeat hits on the same unit (0 = once per SFX).
+	// Cooldown between repeat hits on the same unit (0 = once per VFX).
 	public float HitInterval { get; set; } = 0f;
 
 	// True = enemies only, false = allies only, null = any unit.
@@ -175,11 +179,13 @@ public abstract partial class SpecialEffect : Node3D
 
 	private readonly Dictionary<ulong, float> _overlapHitTimes = new();
 	private readonly List<UnitBase> _overlapUnits = new(16);
+	private bool _resolvingSimulationTransform;
 	private bool _hasLastWorldBox;
-	private SfxWorldBox _lastWorldBox;
+	private VfxWorldBox _lastWorldBox;
 
-	internal const string DebugHitboxNodeName = "__SfxDebugHitbox";
-	internal static bool IsDebugHitboxNode(Node node) => node != null && node.Name == DebugHitboxNodeName;
+	internal const string DebugHitboxNodeName = "__VfxDebugHitbox";
+	private static readonly StringName DebugHitboxName = DebugHitboxNodeName, ParticleSpeedKey = "speed";
+	internal static bool IsDebugHitboxNode(Node node) => node is MeshInstance3D && node.Name == DebugHitboxName;
 
 	private MeshInstance3D _debugHitboxMesh;
 	protected bool _debugMeshVisible;
@@ -192,10 +198,10 @@ public abstract partial class SpecialEffect : Node3D
 
 		if (!HandlesOwnHitDetection)
 		{
-			SfxSimulationManager.RegisterOverlap(this);
+			VfxSimulationManager.RegisterOverlap(this);
 		}
 
-		if (!SfxSimulationManager.IsSimulationActive || HandlesOwnHitDetection)
+		if (!VfxSimulationManager.IsSimulationActive || HandlesOwnHitDetection)
 		{
 			SetProcess(true);
 		}
@@ -207,16 +213,23 @@ public abstract partial class SpecialEffect : Node3D
 		{
 			return false;
 		}
-		CheckBoundingBoxOverlapHits();
+		_resolvingSimulationTransform = true;
+		try
+		{
+			UpdateBasis();
+			CheckBoundingBoxOverlapHits();
+		}
+		finally { _resolvingSimulationTransform = false; }
 		return true;
 	}
 
 	public override void _EnterTree()
 	{
 		base._EnterTree();
+		VfxSimulationManager.RegisterLifecycle(this);
 		if (!HandlesOwnHitDetection && HasHitListeners && !_isEnding)
 		{
-			SfxSimulationManager.RegisterOverlap(this);
+			VfxSimulationManager.RegisterOverlap(this);
 		}
 		PovRenderOptimizer.RegisterEffect(this);
 	}
@@ -224,7 +237,8 @@ public abstract partial class SpecialEffect : Node3D
 	public override void _ExitTree()
 	{
 		PovRenderOptimizer.UnregisterEffect(this);
-		SfxSimulationManager.UnregisterOverlap(this);
+		VfxSimulationManager.UnregisterLifecycle(this);
+		VfxSimulationManager.UnregisterOverlap(this);
 		base._ExitTree();
 	}
 
@@ -244,12 +258,12 @@ public abstract partial class SpecialEffect : Node3D
 		}
 	}
 
-	public virtual SfxHitbox GetBaseHitbox() =>
-		CustomHitbox ?? (ResolvedBaseHitbox.IsValid ? ResolvedBaseHitbox : SfxHitbox.Default);
+	public virtual VfxHitbox GetBaseHitbox() =>
+		CustomHitbox ?? (ResolvedBaseHitbox.IsValid ? ResolvedBaseHitbox : VfxHitbox.Default);
 
-	public virtual SfxHitbox GetEffectiveHitbox()
+	public virtual VfxHitbox GetEffectiveHitbox()
 	{
-		SfxHitbox baseBox = GetBaseHitbox();
+		VfxHitbox baseBox = GetBaseHitbox();
 		Vector3 effScale = GetEffectiveHitboxScale();
 		return baseBox.Scaled(effScale);
 	}
@@ -264,14 +278,19 @@ public abstract partial class SpecialEffect : Node3D
 		return effScale;
 	}
 
-	public virtual SfxWorldBox GetWorldHitbox()
+	public virtual VfxWorldBox GetWorldHitbox()
 	{
 		Vector3 pos = IsInsideTree() ? GlobalPosition : Position;
+		if (VfxSimulationManager.IsSimulationActive && FollowTarget && TargetNode is UnitBase host && GodotObject.IsInstanceValid(host) && host.IsInsideTree())
+			{
+			bool attached = !string.IsNullOrEmpty(AttachmentName) && AttachmentName != "origin" && AttachmentName != "ground" && AttachmentName != "root";
+			pos = (attached ? host.GetAttachmentWorldPosition(AttachmentName) + host.GlobalPosition - host.GetVisualWorldPosition() : host.GlobalPosition) + GetEffectiveOffset(out _);
+		}
 		Basis basis = IsInsideTree() ? GlobalTransform.Basis : Transform.Basis;
 		return GetBaseHitbox().ToWorldBox(pos, basis, GetEffectiveHitboxScale());
 	}
 
-	public SfxWorldBox GetWorldHitboxAt(Vector3 worldPos, Basis orientation) =>
+	public VfxWorldBox GetWorldHitboxAt(Vector3 worldPos, Basis orientation) =>
 		GetBaseHitbox().ToWorldBox(worldPos, orientation, GetEffectiveHitboxScale());
 
 	protected Basis ComputeFacingOrientation(Vector3 forwardDir)
@@ -279,12 +298,12 @@ public abstract partial class SpecialEffect : Node3D
 		Vector3 fwd = forwardDir.LengthSquared() > 0.0001f ? forwardDir.Normalized() : Vector3.Forward;
 		Vector3 up = Mathf.Abs(fwd.Dot(Vector3.Up)) > 0.99f ? Vector3.Forward : Vector3.Up;
 		Basis basis = Basis.LookingAt(fwd, up);
-		if (HasExplicitRotation || _sfxRotation.LengthSquared() > 0.0001f)
+		if (HasExplicitRotation || _vfxRotation.LengthSquared() > 0.0001f)
 		{
 			Vector3 rotRad = new Vector3(
-				Mathf.DegToRad(_sfxRotation.X),
-				Mathf.DegToRad(_sfxRotation.Y),
-				Mathf.DegToRad(_sfxRotation.Z));
+				Mathf.DegToRad(_vfxRotation.X),
+				Mathf.DegToRad(_vfxRotation.Y),
+				Mathf.DegToRad(_vfxRotation.Z));
 			basis = basis * Basis.FromEuler(rotRad, EulerOrder.Yxz);
 		}
 		return basis;
@@ -294,16 +313,16 @@ public abstract partial class SpecialEffect : Node3D
 	{
 		if (HandlesOwnHitDetection || !HasHitListeners || _isEnding || !IsInsideTree()) return;
 
-		SfxWorldBox currentBox = GetWorldHitbox();
+		VfxWorldBox currentBox = GetWorldHitbox();
 		int boardId = SourceUnit?.BoardId > 0 ? SourceUnit.BoardId : (TargetUnit?.BoardId > 0 ? TargetUnit.BoardId : 1);
 
 		if (_hasLastWorldBox)
 		{
-			SfxCollision.FindUnitsInSweptObb(_lastWorldBox, currentBox, boardId, HitRequireEnemy, SourceUnit, _overlapUnits);
+			VfxCollision.FindUnitsInSweptObb(_lastWorldBox, currentBox, boardId, HitRequireEnemy, SourceUnit, _overlapUnits);
 		}
 		else
 		{
-			SfxCollision.FindUnitsInObb(currentBox, boardId, HitRequireEnemy, SourceUnit, _overlapUnits);
+			VfxCollision.FindUnitsInObb(currentBox, boardId, HitRequireEnemy, SourceUnit, _overlapUnits);
 		}
 
 		_lastWorldBox = currentBox;
@@ -330,7 +349,7 @@ public abstract partial class SpecialEffect : Node3D
 
 	public void RefreshDebugHitboxVisual()
 	{
-		if (SfxCollision.DebugDrawHitboxes && IsInsideTree() && !_isEnding)
+		if (VfxCollision.DebugDrawHitboxes && IsInsideTree() && !_isEnding)
 		{
 			SetProcess(true);
 		}
@@ -339,7 +358,7 @@ public abstract partial class SpecialEffect : Node3D
 
 	protected void UpdateDebugHitboxVisual()
 	{
-		if (!SfxCollision.DebugDrawHitboxes || _isEnding || !IsInsideTree())
+		if (!VfxCollision.DebugDrawHitboxes || _isEnding || !IsInsideTree())
 		{
 			if (_debugHitboxMesh != null && GodotObject.IsInstanceValid(_debugHitboxMesh))
 			{
@@ -354,7 +373,7 @@ public abstract partial class SpecialEffect : Node3D
 			EnsureSharedDebugWireCube();
 			_debugHitboxMesh = new MeshInstance3D
 			{
-				Name = "__SfxDebugHitbox",
+				Name = "__VfxDebugHitbox",
 				Mesh = _sharedDebugWireCube,
 				MaterialOverride = _sharedDebugWireMat,
 				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -452,50 +471,50 @@ public abstract partial class SpecialEffect : Node3D
 	{
 	}
 
-	public void ConfigureSubSfx()
+	public void ConfigureSubVfx()
 	{
-		if (_trailSfxNode != null && GodotObject.IsInstanceValid(_trailSfxNode))
+		if (_trailVfxNode != null && GodotObject.IsInstanceValid(_trailVfxNode))
 		{
 			return;
 		}
 
-		if (!IsInsideTree() || string.IsNullOrWhiteSpace(TrailSfx))
+		if (!IsInsideTree() || string.IsNullOrWhiteSpace(TrailVfx))
 		{
 			return;
 		}
 
-		_trailSfxNode = SFX.AttachSfxToNode(
+		_trailVfxNode = VFX.AttachVfxToNode(
 			this,
-			TrailSfx,
-			TrailSfxScale,
-			TrailSfxColor,
-			TrailSfxProfile,
+			TrailVfx,
+			TrailVfxScale,
+			TrailVfxColor,
+			TrailVfxProfile,
 			_layerOrder
 		);
 	}
 
 	[ExportGroup("Rotation (X, Y, Z)")]
 	[Export]
-	public Vector3 SfxRotation
+	public Vector3 VfxRotation
 	{
-		get => _sfxRotation;
-		set => SetSFXRotation(value);
+		get => _vfxRotation;
+		set => SetVFXRotation(value);
 	}
-	private Vector3 _sfxRotation = Vector3.Zero;
+	private Vector3 _vfxRotation = Vector3.Zero;
 
 	public bool HasExplicitRotation { get; protected set; } = false;
 
-	public virtual void SetSFXRotation(Vector3 rot)
+	public virtual void SetVFXRotation(Vector3 rot)
 	{
-		_sfxRotation = rot;
+		_vfxRotation = rot;
 		HasExplicitRotation = rot.LengthSquared() > 0.0001f;
 		_rotationInitialized = false;
 		UpdateBasis();
 	}
 
-	public void SetSFXRotation(float x, float y, float z)
+	public void SetVFXRotation(float x, float y, float z)
 	{
-		SetSFXRotation(new Vector3(x, y, z));
+		SetVFXRotation(new Vector3(x, y, z));
 	}
 
 	[ExportGroup("Facing Direction")]
@@ -532,12 +551,12 @@ public abstract partial class SpecialEffect : Node3D
 		Vector3 up = Mathf.Abs(normalizedDir.Dot(Vector3.Up)) > 0.99f ? Vector3.Forward : Vector3.Up;
 		Basis baseBasis = Basis.LookingAt(normalizedDir, up);
 
-		if (HasExplicitRotation || _sfxRotation.LengthSquared() > 0.0001f)
+		if (HasExplicitRotation || _vfxRotation.LengthSquared() > 0.0001f)
 		{
 			Vector3 rotRad = new Vector3(
-				Mathf.DegToRad(_sfxRotation.X),
-				Mathf.DegToRad(_sfxRotation.Y),
-				Mathf.DegToRad(_sfxRotation.Z)
+				Mathf.DegToRad(_vfxRotation.X),
+				Mathf.DegToRad(_vfxRotation.Y),
+				Mathf.DegToRad(_vfxRotation.Z)
 			);
 			baseBasis = baseBasis * Basis.FromEuler(rotRad, EulerOrder.Yxz);
 		}
@@ -577,7 +596,7 @@ public abstract partial class SpecialEffect : Node3D
 	private bool _scaleOnUnit = false;
 
 	[Export]
-	public SfxUnitRole ScaleUnitRole
+	public VfxUnitRole ScaleUnitRole
 	{
 		get => _scaleUnitRole;
 		set
@@ -586,7 +605,7 @@ public abstract partial class SpecialEffect : Node3D
 			if (IsInsideTree() && _scaleOnUnit) ApplyScaleUpdate();
 		}
 	}
-	private SfxUnitRole _scaleUnitRole = SfxUnitRole.Target;
+	private VfxUnitRole _scaleUnitRole = VfxUnitRole.Target;
 
 	public UnitBase SourceUnit { get; set; }
 	public UnitBase TargetUnit { get; set; }
@@ -631,9 +650,9 @@ public abstract partial class SpecialEffect : Node3D
 
 		UnitBase candidate = ScaleUnitRole switch
 		{
-			SfxUnitRole.Source => SourceUnit ?? (FaceTargetNode as UnitBase),
-			SfxUnitRole.Target => TargetUnit ?? (TargetNode as UnitBase),
-			SfxUnitRole.Affected => AffectedUnit ?? TargetUnit ?? (TargetNode as UnitBase),
+			VfxUnitRole.Source => SourceUnit ?? (FaceTargetNode as UnitBase),
+			VfxUnitRole.Target => TargetUnit ?? (TargetNode as UnitBase),
+			VfxUnitRole.Affected => AffectedUnit ?? TargetUnit ?? (TargetNode as UnitBase),
 			_ => TargetUnit ?? SourceUnit ?? (TargetNode as UnitBase)
 		};
 
@@ -680,7 +699,7 @@ public abstract partial class SpecialEffect : Node3D
 		return this;
 	}
 
-	public SpecialEffect SetScaleOnUnit(bool enable, SfxUnitRole role)
+	public SpecialEffect SetScaleOnUnit(bool enable, VfxUnitRole role)
 	{
 		_scaleOnUnit = enable;
 		_scaleUnitRole = role;
@@ -690,19 +709,19 @@ public abstract partial class SpecialEffect : Node3D
 
 	public SpecialEffect SetScaleOnUnit(UnitBase unit) => SetScaleOnUnit(true, unit);
 
-	public SpecialEffect SetScaleOnUnit(SfxUnitRole role) => SetScaleOnUnit(true, role);
+	public SpecialEffect SetScaleOnUnit(VfxUnitRole role) => SetScaleOnUnit(true, role);
 
 	public SpecialEffect SetScaleOnUnit(string roleName) => SetScaleOnUnit(true, ParseUnitRole(roleName));
 
 	public SpecialEffect SetScaleOnUnit(bool enable, string roleName) => SetScaleOnUnit(enable, ParseUnitRole(roleName));
 
-	public static SfxUnitRole ParseUnitRole(string role)
+	public static VfxUnitRole ParseUnitRole(string role)
 	{
-		if (string.IsNullOrWhiteSpace(role)) return SfxUnitRole.Target;
+		if (string.IsNullOrWhiteSpace(role)) return VfxUnitRole.Target;
 		string r = role.Trim().ToLowerInvariant();
-		if (r.Contains("source") || r.Contains("caster")) return SfxUnitRole.Source;
-		if (r.Contains("affect")) return SfxUnitRole.Affected;
-		return SfxUnitRole.Target;
+		if (r.Contains("source") || r.Contains("caster")) return VfxUnitRole.Source;
+		if (r.Contains("affect")) return VfxUnitRole.Affected;
+		return VfxUnitRole.Target;
 	}
 
 	[Export]
@@ -749,6 +768,8 @@ public abstract partial class SpecialEffect : Node3D
 	private readonly List<AnimationPlayer> _cachedAnimPlayers = new();
 	private readonly List<Light3D> _cachedLights = new();
 	private readonly List<bool> _cachedLightDefaultVisible = new();
+	private readonly List<Node> _cachedSpeedNodes = new();
+	private static readonly List<AnimationPlayer> _scratchAnimPlayers = new();
 
 	public PovVisibilityTier CurrentPovTier { get; private set; } = PovVisibilityTier.Full;
 	public float CurrentVisualAlpha => _isNoneTransition
@@ -756,11 +777,21 @@ public abstract partial class SpecialEffect : Node3D
 		: (_lastTransitionFactor >= 0f ? _lastTransitionFactor : CalculateTransitionFactor());
 	protected float _povTickAccum = 0f;
 	private int _cachedBoardId = -1;
+	internal int PreviewBoardId { get; set; }
 	private bool _povTierApplied;
 
 	private void CollectGeometries(Node node)
 	{
 		if (node == null || !GodotObject.IsInstanceValid(node) || IsDebugHitboxNode(node)) return;
+		if (node.GetScript().VariantType != Variant.Type.Nil)
+		{
+			var speedVariant = node.Get(ParticleSpeedKey);
+			if ((speedVariant.VariantType == Variant.Type.Float || speedVariant.VariantType == Variant.Type.Int)
+				&& !_cachedSpeedNodes.Contains(node))
+			{
+				_cachedSpeedNodes.Add(node);
+			}
+		}
 		if (node is GeometryInstance3D geom && !_cachedGeometries.Contains(geom))
 		{
 			geom.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
@@ -770,14 +801,18 @@ public abstract partial class SpecialEffect : Node3D
 		if (node is GpuParticles3D gpu && !_cachedGpuParticles.Contains(gpu))
 		{
 			_cachedGpuParticles.Add(gpu);
+			ConfigureParticleCadence(gpu);
 		}
 		else if (node is CpuParticles3D cpu && !_cachedCpuParticles.Contains(cpu))
 		{
 			_cachedCpuParticles.Add(cpu);
+			ConfigureParticleCadence(cpu);
 		}
 		else if (node is AnimationPlayer ap && !_cachedAnimPlayers.Contains(ap))
 		{
 			_cachedAnimPlayers.Add(ap);
+			if (ap.CallbackModeProcess == AnimationMixer.AnimationCallbackModeProcess.Physics)
+				ap.CallbackModeProcess = AnimationMixer.AnimationCallbackModeProcess.Idle;
 		}
 		else if (node is Light3D light && !_cachedLights.Contains(light))
 		{
@@ -792,8 +827,20 @@ public abstract partial class SpecialEffect : Node3D
 		}
 	}
 
+	internal static void ConfigureParticleCadence(Node node)
+	{
+		if (node is GpuParticles3D gpu && !gpu.TrailEnabled)
+		{
+			if (gpu.FixedFps != 0) gpu.FixedFps = 0;
+			gpu.Interpolate = true;
+			gpu.FractDelta = true;
+		}
+		else if (node is CpuParticles3D cpu && cpu.FixedFps != 0) cpu.FixedFps = 0;
+	}
+
 	public int ResolveBoardId()
 	{
+		if (PreviewBoardId > 0) return PreviewBoardId;
 		if (SourceUnit != null && GodotObject.IsInstanceValid(SourceUnit) && SourceUnit.BoardId > 0)
 		{
 			_cachedBoardId = SourceUnit.BoardId;
@@ -848,6 +895,7 @@ public abstract partial class SpecialEffect : Node3D
 	public void ApplyPovTier(PovVisibilityTier tier, bool force = false)
 	{
 		if (IsPooled) return;
+		if (PreviewBoardId > 0) tier = PovVisibilityTier.Full;
 		if (!force && _povTierApplied && CurrentPovTier == tier) return;
 		_povTierApplied = true;
 		CurrentPovTier = tier;
@@ -859,9 +907,9 @@ public abstract partial class SpecialEffect : Node3D
 		if (!culled)
 		{
 			EnsureVisualsBuilt();
-			if (_trailSfxNode == null && !string.IsNullOrWhiteSpace(TrailSfx) && IsInsideTree())
+			if (_trailVfxNode == null && !string.IsNullOrWhiteSpace(TrailVfx) && IsInsideTree())
 			{
-				ConfigureSubSfx();
+				ConfigureSubVfx();
 			}
 		}
 
@@ -941,17 +989,81 @@ public abstract partial class SpecialEffect : Node3D
 	[Export] public float TransitionDuration { get; set; } = 0.25f;
 
 	protected float _elapsed = 0f;
-	protected float VisualElapsed => SfxSimulationManager.IsSimulationActive
-		? _elapsed + SfxSimulationManager.InterpolationAlpha * CombatTuning.SimulationTickInterval
+	protected virtual bool UsesFixedSimulationClock => HasGameplayTickLogic || (EndOnTargetDeath && TargetNode is UnitBase);
+	private bool UsesCombatLifecycle => UsesFixedSimulationClock && VfxSimulationManager.IsSimulationActive;
+
+	internal void AdvanceLifecycleSimulation(float dt)
+	{
+		if (!UsesFixedSimulationClock || _isEnding || IsPooled || !IsInsideTree()) return;
+		_elapsed += dt;
+		CheckTargetDeath();
+	}
+
+	internal void CompleteLifecycleSimulation()
+	{
+		if (!UsesFixedSimulationClock || IsPooled || !IsInsideTree()) return;
+		if (!_isEnding && !NoDuration && Duration > 0f && _elapsed >= Duration) EndEffect();
+	}
+
+	private void CheckTargetDeath()
+	{
+		if (TargetNode is not UnitBase unit || !GodotObject.IsInstanceValid(unit) || unit.IsQueuedForDeletion() || unit.Stats?.IsDead != true) return;
+		FollowTarget = false;
+		if (EndOnTargetDeath && NoDuration && this is not ProjectileEffect && !_isEnding) EndEffect(immediate: false);
+	}
+	protected float VisualElapsed => UsesFixedSimulationClock && VfxSimulationManager.IsSimulationActive
+		? _elapsed + VfxSimulationManager.InterpolationAlpha * CombatTuning.SimulationTickInterval
 		: _elapsed;
 	protected bool _isEnding = false;
 	private bool _stationaryProcessDisabled = false;
 	internal bool IsPooled { get; private set; }
 	internal void SetPooled(bool pooled) => IsPooled = pooled;
 
+	private void PruneInvalidCachedNodes()
+	{
+		for (int i = _cachedGeometries.Count - 1; i >= 0; i--)
+		{
+			var g = _cachedGeometries[i];
+			if (g == null || !GodotObject.IsInstanceValid(g))
+			{
+				_cachedGeometries.RemoveAt(i);
+				if (i < _cachedFullLodBiases.Count) _cachedFullLodBiases.RemoveAt(i);
+			}
+		}
+		for (int i = _cachedGpuParticles.Count - 1; i >= 0; i--)
+		{
+			var gpu = _cachedGpuParticles[i];
+			if (gpu == null || !GodotObject.IsInstanceValid(gpu)) _cachedGpuParticles.RemoveAt(i);
+		}
+		for (int i = _cachedCpuParticles.Count - 1; i >= 0; i--)
+		{
+			var cpu = _cachedCpuParticles[i];
+			if (cpu == null || !GodotObject.IsInstanceValid(cpu)) _cachedCpuParticles.RemoveAt(i);
+		}
+		for (int i = _cachedAnimPlayers.Count - 1; i >= 0; i--)
+		{
+			var ap = _cachedAnimPlayers[i];
+			if (ap == null || !GodotObject.IsInstanceValid(ap)) _cachedAnimPlayers.RemoveAt(i);
+		}
+		for (int i = _cachedLights.Count - 1; i >= 0; i--)
+		{
+			var light = _cachedLights[i];
+			if (light == null || !GodotObject.IsInstanceValid(light))
+			{
+				_cachedLights.RemoveAt(i);
+				if (i < _cachedLightDefaultVisible.Count) _cachedLightDefaultVisible.RemoveAt(i);
+			}
+		}
+		for (int i = _cachedSpeedNodes.Count - 1; i >= 0; i--)
+		{
+			var sn = _cachedSpeedNodes[i];
+			if (sn == null || !GodotObject.IsInstanceValid(sn)) _cachedSpeedNodes.RemoveAt(i);
+		}
+	}
+
 	public override void _Ready()
 	{
-		AddToGroup("active_sfx");
+		AddToGroup("active_vfx");
 
 		UpdateTransitionFlags();
 
@@ -969,11 +1081,20 @@ public abstract partial class SpecialEffect : Node3D
 			ChildEnteredTree += OnChildEntered;
 			_childEnteredConnected = true;
 		}
-		CollectGeometries(this);
-		MaterialQualityManager.ApplyToNode(this, MaterialQualityManager.GetCurrentQuality(), isCharacter: false);
-		RefreshFullLodBiasCache();
+		if (!_hasCollectedOnce)
+		{
+			CollectGeometries(this);
+			MaterialQualityManager.ApplyToNode(this, MaterialQualityManager.GetCurrentQuality(), isCharacter: false);
+			RefreshFullLodBiasCache();
+			_hasCollectedOnce = true;
+		}
+		else
+		{
+			PruneInvalidCachedNodes();
+		}
 		ApplyAnimationDurationAndLoop(this);
 
+		SyncBoneAttachmentTransform();
 		UpdateEffect(0f);
 		ApplyTransition(CalculateTransitionFactor());
 
@@ -982,14 +1103,14 @@ public abstract partial class SpecialEffect : Node3D
 			ApplyLayerOrder(this, _layerOrder);
 		}
 
-		if (!CustomHitbox.HasValue && !ResolvedBaseHitbox.IsValid && SfxHitbox.TryMeasureRuntimeNode(this, out SfxHitbox measured))
+		if (!CustomHitbox.HasValue && !ResolvedBaseHitbox.IsValid && VfxHitbox.TryMeasureRuntimeNode(this, out VfxHitbox measured))
 		{
 			ResolvedBaseHitbox = measured;
 		}
 
 		if (PovRenderOptimizer.IsBoardViewed(ResolveBoardId()))
 		{
-			ConfigureSubSfx();
+			ConfigureSubVfx();
 		}
 		UpdateDebugHitboxVisual();
 		SyncPovVisibility();
@@ -997,7 +1118,7 @@ public abstract partial class SpecialEffect : Node3D
 
 	private void OnChildEntered(Node child)
 	{
-		if (IsDebugHitboxNode(child)) return;
+		if (_suppressChildEntered || IsDebugHitboxNode(child) || IsPooled) return;
 		CollectGeometries(child);
 		MaterialQualityManager.ApplyToNode(child, MaterialQualityManager.GetCurrentQuality(), isCharacter: false);
 		RefreshFullLodBiasCache();
@@ -1022,13 +1143,13 @@ public abstract partial class SpecialEffect : Node3D
 	{
 		float dt = (float)delta;
 		bool holdingAura = HoldRoundAura && CombatSimulationController.Instance?.StagePhase == MoeChess.Combat.MatchRoundPhase.Results;
-		if (!holdingAura) _elapsed += dt;
+		if (!holdingAura && !UsesCombatLifecycle) _elapsed += dt;
 
 		// Throttle purely visual effects only; gameplay effects stay synced.
 		bool canThrottleVisual = CurrentPovTier == PovVisibilityTier.Culled && !HasGameplayTickLogic;
 		if (canThrottleVisual)
 		{
-			if (!NoDuration && Duration > 0f && _elapsed >= Duration && !_isEnding)
+			if (!UsesCombatLifecycle && !NoDuration && Duration > 0f && _elapsed >= Duration && !_isEnding)
 			{
 				EndEffect();
 				return;
@@ -1049,11 +1170,11 @@ public abstract partial class SpecialEffect : Node3D
 		}
 
 		UpdateEffect(dt);
-		if (!SfxSimulationManager.IsSimulationActive)
+		if (!VfxSimulationManager.IsSimulationActive)
 		{
 			CheckBoundingBoxOverlapHits();
 		}
-		if (CurrentPovTier != PovVisibilityTier.Culled && (SfxCollision.DebugDrawHitboxes || _debugMeshVisible))
+		if (CurrentPovTier != PovVisibilityTier.Culled && (VfxCollision.DebugDrawHitboxes || _debugMeshVisible))
 		{
 			UpdateDebugHitboxVisual();
 		}
@@ -1064,7 +1185,7 @@ public abstract partial class SpecialEffect : Node3D
 			ApplyTransition(factor);
 		}
 
-		if (!NoDuration && Duration > 0f && _elapsed >= Duration && !_isEnding)
+		if (!UsesCombatLifecycle && !NoDuration && Duration > 0f && _elapsed >= Duration && !_isEnding)
 		{
 			EndEffect();
 		}
@@ -1082,8 +1203,8 @@ public abstract partial class SpecialEffect : Node3D
 	// Disables _Process on stationary visual effects to avoid C# interop.
 	public void OptimizeStationaryProcess()
 	{
-		if (!IsInsideTree()) return;
-		if (HasGameplayTickLogic || SfxCollision.DebugDrawHitboxes) return;
+		if (AttachToBone || !IsInsideTree()) return;
+		if (HasGameplayTickLogic || VfxCollision.DebugDrawHitboxes) return;
 		if (TargetNode == null && FaceTargetNode == null && _isNoneTransition && !NoDuration && Duration > 0f)
 		{
 			var tree = GetTree();
@@ -1119,14 +1240,28 @@ public abstract partial class SpecialEffect : Node3D
 		return Offset + relOffset;
 	}
 
+	protected void SyncBoneAttachmentTransform()
+	{
+		if (!AttachToBone || !FollowTarget || TargetNode is not UnitBase unit
+			|| !GodotObject.IsInstanceValid(unit) || !unit.IsInsideTree() || !IsInsideTree()) return;
+
+		string attachment = string.IsNullOrEmpty(AttachmentName) || AttachmentName == "origin" ? "weapon" : AttachmentName;
+		Transform3D boneXf = unit.GetAttachmentWorldTransform(attachment);
+		Basis boneBasis = boneXf.Basis.Orthonormalized();
+		Basis localRot = Basis.FromEuler(new Vector3(
+			Mathf.DegToRad(VfxRotation.X), Mathf.DegToRad(VfxRotation.Y), Mathf.DegToRad(VfxRotation.Z)));
+		Vector3 scale = Scale == Vector3.Zero ? BaseScale : Scale;
+		GlobalTransform = new Transform3D((boneBasis * localRot).Scaled(scale), boneXf.Origin + GetEffectiveOffset(out _));
+	}
+
 	protected virtual void UpdateEffect(float dt)
 	{
 		if (TargetNode != null && GodotObject.IsInstanceValid(TargetNode) && !TargetNode.IsQueuedForDeletion())
 		{
 			if (TargetNode is UnitBase deadUnit && deadUnit.Stats != null && deadUnit.Stats.IsDead)
 			{
-				FollowTarget = false;
-				if (EndOnTargetDeath)
+				if (!UsesCombatLifecycle) FollowTarget = false;
+				if (EndOnTargetDeath && NoDuration && this is not ProjectileEffect)
 				{
 					if (!_isEnding)
 					{
@@ -1134,6 +1269,12 @@ public abstract partial class SpecialEffect : Node3D
 					}
 					return;
 				}
+			}
+
+			if (AttachToBone && TargetNode is UnitBase)
+			{
+				SyncBoneAttachmentTransform();
+				return;
 			}
 
 			bool shouldUpdatePos = FollowTarget || (!string.IsNullOrEmpty(AttachmentName) && _elapsed == 0f);
@@ -1179,6 +1320,11 @@ public abstract partial class SpecialEffect : Node3D
 	public virtual void SnapToAttachment()
 	{
 		if (!IsInsideTree()) return;
+		if (AttachToBone && TargetNode is UnitBase)
+		{
+			SyncBoneAttachmentTransform();
+			return;
+		}
 
 		if (TargetNode != null && GodotObject.IsInstanceValid(TargetNode) && !TargetNode.IsQueuedForDeletion())
 		{
@@ -1214,7 +1360,7 @@ public abstract partial class SpecialEffect : Node3D
 
 	protected virtual void UpdateBasis()
 	{
-		if (!IsInsideTree()) return;
+		if (!IsInsideTree() || (AttachToBone && TargetNode is UnitBase)) return;
 
 		if (BasisMode == EffectBasisMode.WorldFixed)
 		{
@@ -1223,14 +1369,14 @@ public abstract partial class SpecialEffect : Node3D
 				if (IsInsideTree())
 				{
 					GlobalRotation = new Vector3(
-						Mathf.DegToRad(_sfxRotation.X),
-						Mathf.DegToRad(_sfxRotation.Y),
-						Mathf.DegToRad(_sfxRotation.Z)
+						Mathf.DegToRad(_vfxRotation.X),
+						Mathf.DegToRad(_vfxRotation.Y),
+						Mathf.DegToRad(_vfxRotation.Z)
 					);
 				}
 				else
 				{
-					RotationDegrees = _sfxRotation;
+					RotationDegrees = _vfxRotation;
 				}
 				_rotationInitialized = true;
 			}
@@ -1246,14 +1392,14 @@ public abstract partial class SpecialEffect : Node3D
 					if (IsInsideTree())
 					{
 						GlobalRotation = new Vector3(
-							Mathf.DegToRad(_sfxRotation.X),
-							Mathf.DegToRad(_sfxRotation.Y),
-							Mathf.DegToRad(_sfxRotation.Z)
+							Mathf.DegToRad(_vfxRotation.X),
+							Mathf.DegToRad(_vfxRotation.Y),
+							Mathf.DegToRad(_vfxRotation.Z)
 						);
 					}
 					else
 					{
-						RotationDegrees = _sfxRotation;
+						RotationDegrees = _vfxRotation;
 					}
 					_rotationInitialized = true;
 				}
@@ -1263,12 +1409,12 @@ public abstract partial class SpecialEffect : Node3D
 			if (TargetNode != null && GodotObject.IsInstanceValid(TargetNode) && !TargetNode.IsQueuedForDeletion() && TargetNode.IsInsideTree())
 			{
 				Basis hostBasis = TargetNode.GlobalTransform.Basis;
-				if (HasExplicitRotation && _sfxRotation.LengthSquared() > 0.0001f)
+				if (HasExplicitRotation && _vfxRotation.LengthSquared() > 0.0001f)
 				{
 					Vector3 rotRad = new Vector3(
-						Mathf.DegToRad(_sfxRotation.X),
-						Mathf.DegToRad(_sfxRotation.Y),
-						Mathf.DegToRad(_sfxRotation.Z)
+						Mathf.DegToRad(_vfxRotation.X),
+						Mathf.DegToRad(_vfxRotation.Y),
+						Mathf.DegToRad(_vfxRotation.Z)
 					);
 					hostBasis = hostBasis * Basis.FromEuler(rotRad, EulerOrder.Yxz);
 				}
@@ -1279,6 +1425,13 @@ public abstract partial class SpecialEffect : Node3D
 
 		// EffectBasisMode.AimAtTarget (default)
 		ApplyDefaultTargetFacing();
+	}
+
+	private Vector3 ResolveFacingAttachment(UnitBase unit)
+	{
+		Vector3 position = unit.GetAttachmentWorldPosition("chest");
+		if (_resolvingSimulationTransform && unit.IsInsideTree()) position += unit.GlobalPosition - unit.GetVisualWorldPosition();
+		return position;
 	}
 
 	protected virtual void ApplyDefaultTargetFacing()
@@ -1314,13 +1467,13 @@ public abstract partial class SpecialEffect : Node3D
 
 			if (SourceUnit != null && GodotObject.IsInstanceValid(SourceUnit) && !SourceUnit.IsQueuedForDeletion())
 			{
-				sourcePos = SourceUnit.GetAttachmentWorldPosition("chest");
+				sourcePos = ResolveFacingAttachment(SourceUnit);
 				hasSourcePos = true;
 			}
 			else if (SourceNode != null && GodotObject.IsInstanceValid(SourceNode) && !SourceNode.IsQueuedForDeletion())
 			{
 				sourcePos = SourceNode is UnitBase u
-					? u.GetAttachmentWorldPosition("chest")
+					? ResolveFacingAttachment(u)
 					: (SourceNode.IsInsideTree() ? SourceNode.GlobalPosition : SourceNode.Position);
 				hasSourcePos = true;
 			}
@@ -1336,20 +1489,20 @@ public abstract partial class SpecialEffect : Node3D
 			if (FaceTargetNode != null && GodotObject.IsInstanceValid(FaceTargetNode) && !FaceTargetNode.IsQueuedForDeletion())
 			{
 				targetWorldPos = FaceTargetNode is UnitBase u
-					? u.GetAttachmentWorldPosition("chest")
+					? ResolveFacingAttachment(u)
 					: (FaceTargetNode.IsInsideTree() ? FaceTargetNode.GlobalPosition : FaceTargetNode.Position);
 				hasTargetPos = true;
 			}
 			else if (TargetNode != null && GodotObject.IsInstanceValid(TargetNode) && !TargetNode.IsQueuedForDeletion())
 			{
 				targetWorldPos = TargetNode is UnitBase u
-					? u.GetAttachmentWorldPosition("chest")
+					? ResolveFacingAttachment(u)
 					: (TargetNode.IsInsideTree() ? TargetNode.GlobalPosition : TargetNode.Position);
 				hasTargetPos = true;
 			}
 			else if (TargetUnit != null && GodotObject.IsInstanceValid(TargetUnit) && !TargetUnit.IsQueuedForDeletion())
 			{
-				targetWorldPos = TargetUnit.GetAttachmentWorldPosition("chest");
+				targetWorldPos = ResolveFacingAttachment(TargetUnit);
 				hasTargetPos = true;
 			}
 			else if (TargetPos != Vector3.Zero)
@@ -1362,7 +1515,7 @@ public abstract partial class SpecialEffect : Node3D
 				var aiTarget = SourceUnit.CombatAI.CurrentTarget;
 				if (GodotObject.IsInstanceValid(aiTarget) && !aiTarget.IsQueuedForDeletion())
 				{
-					targetWorldPos = aiTarget.GetAttachmentWorldPosition("chest");
+					targetWorldPos = ResolveFacingAttachment(aiTarget);
 					hasTargetPos = true;
 				}
 			}
@@ -1421,14 +1574,14 @@ public abstract partial class SpecialEffect : Node3D
 				if (IsInsideTree())
 				{
 					GlobalRotation = new Vector3(
-						Mathf.DegToRad(_sfxRotation.X),
-						Mathf.DegToRad(_sfxRotation.Y),
-						Mathf.DegToRad(_sfxRotation.Z)
+						Mathf.DegToRad(_vfxRotation.X),
+						Mathf.DegToRad(_vfxRotation.Y),
+						Mathf.DegToRad(_vfxRotation.Z)
 					);
 				}
 				else
 				{
-					RotationDegrees = _sfxRotation;
+					RotationDegrees = _vfxRotation;
 				}
 				_rotationInitialized = true;
 			}
@@ -1439,13 +1592,13 @@ public abstract partial class SpecialEffect : Node3D
 		Vector3 up = Mathf.Abs(forward.Dot(Vector3.Up)) > 0.99f ? Vector3.Forward : Vector3.Up;
 		Basis baseBasis = Basis.LookingAt(forward, up);
 
-		// SFXrotation applied as an offset that works with facing direction
-		if (HasExplicitRotation || _sfxRotation.LengthSquared() > 0.0001f)
+		// VFXrotation applied as an offset that works with facing direction
+		if (HasExplicitRotation || _vfxRotation.LengthSquared() > 0.0001f)
 		{
 			Vector3 rotRad = new Vector3(
-				Mathf.DegToRad(_sfxRotation.X),
-				Mathf.DegToRad(_sfxRotation.Y),
-				Mathf.DegToRad(_sfxRotation.Z)
+				Mathf.DegToRad(_vfxRotation.X),
+				Mathf.DegToRad(_vfxRotation.Y),
+				Mathf.DegToRad(_vfxRotation.Z)
 			);
 			baseBasis = baseBasis * Basis.FromEuler(rotRad, EulerOrder.Yxz);
 		}
@@ -1551,16 +1704,57 @@ public abstract partial class SpecialEffect : Node3D
 	public virtual void ApplyAnimationDurationAndLoop(Node rootNode = null)
 	{
 		float speedMultiplier = AnimationSpeed <= 0.001f ? 1.0f : AnimationSpeed;
-		ApplyParticleSpeedScale(rootNode ?? this, speedMultiplier);
+		bool useCached = (rootNode == null || ReferenceEquals(rootNode, this)) && _hasCollectedOnce;
 
-		var players = new List<AnimationPlayer>();
-		CollectAnimationPlayers(rootNode ?? this, players);
-		if (players.Count == 0) return;
+		List<AnimationPlayer> players;
+		if (useCached)
+		{
+			for (int i = 0; i < _cachedSpeedNodes.Count; i++)
+			{
+				var sn = _cachedSpeedNodes[i];
+				if (sn != null && GodotObject.IsInstanceValid(sn))
+				{
+					sn.Set(ParticleSpeedKey, speedMultiplier);
+				}
+			}
+			for (int i = 0; i < _cachedGpuParticles.Count; i++)
+			{
+				var gpu = _cachedGpuParticles[i];
+				if (gpu != null && GodotObject.IsInstanceValid(gpu))
+				{
+					gpu.SpeedScale = speedMultiplier;
+				}
+			}
+			for (int i = 0; i < _cachedCpuParticles.Count; i++)
+			{
+				var cpu = _cachedCpuParticles[i];
+				if (cpu != null && GodotObject.IsInstanceValid(cpu))
+				{
+					cpu.SpeedScale = speedMultiplier;
+				}
+			}
+			players = _cachedAnimPlayers;
+		}
+		else
+		{
+			Node targetRoot = rootNode ?? this;
+			ApplyParticleSpeedScale(targetRoot, speedMultiplier);
+			_scratchAnimPlayers.Clear();
+			CollectAnimationPlayers(targetRoot, _scratchAnimPlayers);
+			players = _scratchAnimPlayers;
+		}
+
+		if (players.Count == 0)
+		{
+			if (!useCached) _scratchAnimPlayers.Clear();
+			return;
+		}
 
 		float targetDuration = (NoDuration || Duration <= 0.01f) ? 0f : Duration;
 
-		foreach (var ap in players)
+		for (int i = 0; i < players.Count; i++)
 		{
+			var ap = players[i];
 			if (ap == null || !GodotObject.IsInstanceValid(ap)) continue;
 
 			var animList = ap.GetAnimationList();
@@ -1572,14 +1766,8 @@ public abstract partial class SpecialEffect : Node3D
 				var anim = ap.GetAnimation(name);
 				if (anim != null)
 				{
-					if (LoopAnimation)
-					{
-						anim.LoopMode = Animation.LoopModeEnum.Linear;
-					}
-					else
-					{
-						anim.LoopMode = Animation.LoopModeEnum.None;
-					}
+					var loopMode = LoopAnimation ? Animation.LoopModeEnum.Linear : Animation.LoopModeEnum.None;
+					if (anim.LoopMode != loopMode) anim.LoopMode = loopMode;
 				}
 			}
 
@@ -1622,6 +1810,11 @@ public abstract partial class SpecialEffect : Node3D
 				ap.Play(playAnim);
 			}
 		}
+
+		if (!useCached)
+		{
+			_scratchAnimPlayers.Clear();
+		}
 	}
 
 	protected static void CollectAnimationPlayers(Node node, List<AnimationPlayer> list)
@@ -1643,10 +1836,13 @@ public abstract partial class SpecialEffect : Node3D
 		if (node == null || !GodotObject.IsInstanceValid(node)) return;
 
 		// Set custom speed property on controller scripts if present
-		var speedVariant = node.Get("speed");
-		if (speedVariant.VariantType == Variant.Type.Float || speedVariant.VariantType == Variant.Type.Int)
+		if (node.GetScript().VariantType != Variant.Type.Nil)
 		{
-			node.Set("speed", speedScale);
+			var speedVariant = node.Get(ParticleSpeedKey);
+			if (speedVariant.VariantType == Variant.Type.Float || speedVariant.VariantType == Variant.Type.Int)
+			{
+				node.Set(ParticleSpeedKey, speedScale);
+			}
 		}
 
 		if (node is GpuParticles3D gpu)
@@ -1741,149 +1937,152 @@ public abstract partial class SpecialEffect : Node3D
 
 	public virtual void ResetForReuse()
 	{
-		_elapsed = 0f;
-		_isEnding = false;
-		_lastTransitionFactor = -1f;
-		_facingInitialized = false;
-		_rotationInitialized = false;
-		_lastFacingSourcePos = Vector3.Zero;
-		_lastFacingTargetPos = Vector3.Zero;
-		_sfxRotation = Vector3.Zero;
-		_facingDirection = Vector3.Zero;
-		_layerOrder = 0;
-		_scaleOnUnit = false;
-		_scaleUnitRole = SfxUnitRole.Target;
-		HasExplicitFacingDirection = false;
-		HasExplicitRotation = false;
-
-		Duration = 1.5f;
-		NoDuration = false;
-		SfxId = "";
-		Mui = false;
-		FollowTarget = true;
-		EndOnTargetDeath = true;
-		AutoFreeOnEnd = true;
-		LoopAnimation = true;
-		ExtendAnimationToDuration = true;
-		AnimationSpeed = 1f;
-		ProjectileSpeed = 0f;
-		TransitionType = "fade_scale";
-		TransitionDuration = 0.25f;
-		TargetLocked = true;
-		AttachmentName = "";
-		BasisMode = EffectBasisMode.AimAtTarget;
-		RotateWithUnit = false;
-		BaseScale = Vector3.One;
-
-		Offset = Vector3.Zero;
-		SpawnOffsetConfig = null;
-		CustomHitbox = null;
-		ResolvedBaseHitbox = default;
-		HitInterval = 0f;
-		HitRequireEnemy = true;
-		ClearHitListeners();
-		_overlapHitTimes.Clear();
-		_overlapUnits.Clear();
-		_hasLastWorldBox = false;
-		if (_debugHitboxMesh != null && GodotObject.IsInstanceValid(_debugHitboxMesh))
+		_isResetting = true;
+		try
 		{
-			_debugHitboxMesh.Visible = false;
-		}
-		_debugMeshVisible = false;
-		SfxSimulationManager.UnregisterOverlap(this);
-		TargetNode = null;
-		FaceTargetNode = null;
-		SourceNode = null;
-		SourcePos = Vector3.Zero;
-		TargetPos = Vector3.Zero;
-		SourceUnit = null;
-		TargetUnit = null;
-		AffectedUnit = null;
-		ScaleUnit = null;
-		OnFinished = null;
-		_lifecycleGeneration++;
-		_stationaryProcessDisabled = false;
-		TrailSfx = "";
-		TrailSfxScale = Vector3.One;
-		TrailSfxColor = default;
-		TrailSfxProfile = null;
+			_elapsed = 0f;
+			_isEnding = false;
+			_lastTransitionFactor = -1f;
+			_facingInitialized = false;
+			_rotationInitialized = false;
+			_lastFacingSourcePos = Vector3.Zero;
+			_lastFacingTargetPos = Vector3.Zero;
+			_vfxRotation = Vector3.Zero;
+			_facingDirection = Vector3.Zero;
+			_layerOrder = 0;
+			_scaleOnUnit = false;
+			_scaleUnitRole = VfxUnitRole.Target;
+			HasExplicitFacingDirection = false;
+			HasExplicitRotation = false;
 
-		if (_trailSfxNode != null && GodotObject.IsInstanceValid(_trailSfxNode))
-		{
-			_trailSfxNode.QueueFree();
-		}
-		_trailSfxNode = null;
+			Duration = 1.5f;
+			NoDuration = false;
+			VfxId = "";
+			Mui = false;
+			FollowTarget = true;
+			AttachToBone = false;
+			EndOnTargetDeath = true;
+			AutoFreeOnEnd = true;
+			LoopAnimation = true;
+			ExtendAnimationToDuration = true;
+			AnimationSpeed = 1f;
+			ProjectileSpeed = 0f;
+			TransitionType = "fade_scale";
+			TransitionDuration = 0.25f;
+			TargetLocked = true;
+			AttachmentName = "";
+			BasisMode = EffectBasisMode.AimAtTarget;
+			RotateWithUnit = false;
+			BaseScale = Vector3.One;
 
-		SetScale(Vector3.One);
-		RotationDegrees = Vector3.Zero;
-		Visible = false;
-		SetProcess(true);
-		if (_childEnteredConnected)
-		{
-			ChildEnteredTree -= OnChildEntered;
-			_childEnteredConnected = false;
-		}
-		RequestReady();
-		ApplyLayerOrder(this, 0);
-
-		// Restore any POV-culled children before returning/reusing from pool
-		for (int i = 0; i < _cachedGpuParticles.Count; i++)
-		{
-			var gpu = _cachedGpuParticles[i];
-			if (gpu != null && GodotObject.IsInstanceValid(gpu))
+			Offset = Vector3.Zero;
+			SpawnOffsetConfig = null;
+			bool customHitboxUsed = CustomHitbox.HasValue;
+			CustomHitbox = null;
+			if (!_hasCollectedOnce || customHitboxUsed)
 			{
+				ResolvedBaseHitbox = default;
+			}
+			HitInterval = 0f;
+			HitRequireEnemy = true;
+			ClearHitListeners();
+			_overlapHitTimes.Clear();
+			_overlapUnits.Clear();
+			_hasLastWorldBox = false;
+			if (_debugHitboxMesh != null && GodotObject.IsInstanceValid(_debugHitboxMesh))
+			{
+				_debugHitboxMesh.Visible = false;
+			}
+			_debugMeshVisible = false;
+			VfxSimulationManager.UnregisterOverlap(this);
+			TargetNode = null;
+			FaceTargetNode = null;
+			SourceNode = null;
+			SourcePos = Vector3.Zero;
+			TargetPos = Vector3.Zero;
+			SourceUnit = null;
+			TargetUnit = null;
+			AffectedUnit = null;
+			ScaleUnit = null;
+			OnFinished = null;
+			_lifecycleGeneration++;
+			_stationaryProcessDisabled = false;
+			TrailVfx = "";
+			TrailVfxScale = Vector3.One;
+			TrailVfxColor = default;
+			TrailVfxProfile = null;
+
+			if (_trailVfxNode != null && GodotObject.IsInstanceValid(_trailVfxNode))
+			{
+				_trailVfxNode.QueueFree();
+			}
+			_trailVfxNode = null;
+
+			SetScale(Vector3.One);
+			RotationDegrees = Vector3.Zero;
+			Visible = false;
+			SetProcess(true);
+			if (_childEnteredConnected)
+			{
+				ChildEnteredTree -= OnChildEntered;
+				_childEnteredConnected = false;
+			}
+			RequestReady();
+			ApplyLayerOrder(this, 0);
+
+			if (_hasCollectedOnce)
+			{
+				PruneInvalidCachedNodes();
+			}
+			else
+			{
+				_cachedGeometries.Clear();
+				_cachedFullLodBiases.Clear();
+				_cachedGpuParticles.Clear();
+				_cachedCpuParticles.Clear();
+				_cachedAnimPlayers.Clear();
+				_cachedLights.Clear();
+				_cachedLightDefaultVisible.Clear();
+				_cachedSpeedNodes.Clear();
+				CollectGeometries(this);
+			}
+
+			// Restore any POV-culled children before returning/reusing from pool
+			for (int i = 0; i < _cachedGpuParticles.Count; i++)
+			{
+				var gpu = _cachedGpuParticles[i];
 				gpu.ProcessMode = ProcessModeEnum.Inherit;
 				gpu.AmountRatio = 1.0f;
 			}
-		}
-		for (int i = 0; i < _cachedCpuParticles.Count; i++)
-		{
-			var cpu = _cachedCpuParticles[i];
-			if (cpu != null && GodotObject.IsInstanceValid(cpu))
+			for (int i = 0; i < _cachedCpuParticles.Count; i++)
 			{
-				cpu.ProcessMode = ProcessModeEnum.Inherit;
+				_cachedCpuParticles[i].ProcessMode = ProcessModeEnum.Inherit;
 			}
-		}
-		for (int i = 0; i < _cachedAnimPlayers.Count; i++)
-		{
-			var ap = _cachedAnimPlayers[i];
-			if (ap != null && GodotObject.IsInstanceValid(ap))
+			for (int i = 0; i < _cachedAnimPlayers.Count; i++)
 			{
-				ap.ProcessMode = ProcessModeEnum.Inherit;
+				_cachedAnimPlayers[i].ProcessMode = ProcessModeEnum.Inherit;
 			}
-		}
-		for (int i = 0; i < _cachedLights.Count; i++)
-		{
-			var light = _cachedLights[i];
-			if (light != null && GodotObject.IsInstanceValid(light))
+			for (int i = 0; i < _cachedLights.Count; i++)
 			{
-				light.Visible = i < _cachedLightDefaultVisible.Count && _cachedLightDefaultVisible[i];
+				_cachedLights[i].Visible = i < _cachedLightDefaultVisible.Count && _cachedLightDefaultVisible[i];
 			}
-		}
 
-		CurrentPovTier = PovVisibilityTier.Full;
-		_povTierApplied = false;
-		_povTickAccum = 0f;
-		_cachedBoardId = -1;
+			CurrentPovTier = PovVisibilityTier.Full;
+			_povTierApplied = false;
+			_povTickAccum = 0f;
+			_cachedBoardId = -1;
 
-		_cachedGeometries.Clear();
-		_cachedFullLodBiases.Clear();
-		_cachedGpuParticles.Clear();
-		_cachedCpuParticles.Clear();
-		_cachedAnimPlayers.Clear();
-		_cachedLights.Clear();
-		_cachedLightDefaultVisible.Clear();
-		CollectGeometries(this);
-		for (int i = 0; i < _cachedGeometries.Count; i++)
-		{
-			var g = _cachedGeometries[i];
-			if (g != null && GodotObject.IsInstanceValid(g))
+			for (int i = 0; i < _cachedGeometries.Count; i++)
 			{
-				g.Transparency = 0.0f;
+				_cachedGeometries[i].Transparency = 0.0f;
 			}
-		}
 
-		UpdateTransitionFlags();
+			UpdateTransitionFlags();
+		}
+		finally
+		{
+			_isResetting = false;
+		}
 	}
 
 	public virtual string GetPoolKey() => "";
@@ -1900,6 +2099,16 @@ public abstract partial class SpecialEffect : Node3D
 		if (node is GeometryInstance3D geom)
 		{
 			geom.Transparency = 0.0f;
+		}
+
+		if (node.HasMethod("clear"))
+		{
+			node.Call("clear");
+			if (node.HasMethod("start"))
+			{
+				node.Call("start");
+				return;
+			}
 		}
 
 		if (node.HasMethod("replay"))
@@ -1958,7 +2167,7 @@ public abstract partial class SpecialEffect : Node3D
 		for (int i = 0; i < count; i++) ReplaySceneChild(node.GetChild(i));
 	}
 
-	// Smoothly fades out transparency (and scale) before releasing the SFX.
+	// Smoothly fades out transparency (and scale) before releasing the VFX.
 	public virtual void FadeOut(float fadeDuration = 0.25f)
 	{
 		if (_isEnding) return;
@@ -1974,7 +2183,7 @@ public abstract partial class SpecialEffect : Node3D
 		if (!AutoFreeOnEnd) return;
 		if (!IsInsideTree() || CurrentPovTier == PovVisibilityTier.Culled)
 		{
-			SFX.ReleaseEffect(this);
+			VFX.ReleaseEffect(this);
 			return;
 		}
 
@@ -1993,11 +2202,11 @@ public abstract partial class SpecialEffect : Node3D
 		if (tween != null && tween.IsValid())
 		{
 			tween.TweenMethod(Callable.From<float>(f => ApplyTransition(f)), currentFactor, 0.0f, duration);
-			tween.TweenCallback(Callable.From(() => SFX.ReleaseEffect(this)));
+			tween.TweenCallback(Callable.From(() => VFX.ReleaseEffect(this)));
 		}
 		else
 		{
-			SFX.ReleaseEffect(this);
+			VFX.ReleaseEffect(this);
 		}
 	}
 
@@ -2009,7 +2218,7 @@ public abstract partial class SpecialEffect : Node3D
 	public virtual void EndEffect(bool immediate = false)
 	{
 		if (_isEnding) return;
-		SfxSimulationManager.UnregisterOverlap(this);
+		VfxSimulationManager.UnregisterOverlap(this);
 		if (_debugMeshVisible && _debugHitboxMesh != null && GodotObject.IsInstanceValid(_debugHitboxMesh))
 		{
 			_debugHitboxMesh.Visible = false;
@@ -2018,6 +2227,7 @@ public abstract partial class SpecialEffect : Node3D
 
 		if (immediate || !AutoFreeOnEnd)
 		{
+			if (!immediate) StopAndCalculateRemainingTime(this);
 			_isEnding = true;
 			SetProcess(false);
 			SetPhysicsProcess(false);
@@ -2025,7 +2235,7 @@ public abstract partial class SpecialEffect : Node3D
 			OnFinished = null;
 			if (AutoFreeOnEnd)
 			{
-				SFX.ReleaseEffect(this);
+				VFX.ReleaseEffect(this);
 			}
 			return;
 		}
@@ -2033,12 +2243,13 @@ public abstract partial class SpecialEffect : Node3D
 		// Release directly if natural duration already faded alpha to 0
 		if (!NoDuration && Duration > 0f && _elapsed >= Duration - 0.05f && _lastTransitionFactor >= 0f && _lastTransitionFactor <= 0.02f)
 		{
+			StopAndCalculateRemainingTime(this);
 			_isEnding = true;
 			SetProcess(false);
 			SetPhysicsProcess(false);
 			OnFinished?.Invoke();
 			OnFinished = null;
-			SFX.ReleaseEffect(this);
+			VFX.ReleaseEffect(this);
 			return;
 		}
 
@@ -2075,7 +2286,7 @@ public abstract partial class SpecialEffect : Node3D
 				var anim = ap.GetAnimation(currentAnim);
 				if (anim != null)
 				{
-					anim.LoopMode = Animation.LoopModeEnum.None;
+					if (anim.LoopMode != Animation.LoopModeEnum.None) anim.LoopMode = Animation.LoopModeEnum.None;
 					float len = (float)anim.Length;
 					float pos = (float)ap.CurrentAnimationPosition;
 					float speed = Mathf.Max(0.001f, MathF.Abs(ap.SpeedScale));

@@ -14,7 +14,7 @@ namespace MoeChess.Combat
 	{
 		Pvp,
 		NeutralEnemies,
-		AugmentSelection,
+		ShardSelection,
 		Carousel,
 		SpecialEvent
 	}
@@ -38,7 +38,7 @@ namespace MoeChess.Combat
 		bool IncludesPvp,
 		int PlanningTimeBonusSeconds)
 	{
-		public bool IncludesAugmentSelection => IncludesPvp && RoundType == MatchRoundType.AugmentSelection;
+		public bool IncludesShardSelection => IncludesPvp && RoundType == MatchRoundType.ShardSelection;
 		public bool IncludesSpecialEvent => RoundType == MatchRoundType.SpecialEvent;
 		public bool IncludesCarousel => RoundType == MatchRoundType.Carousel;
 		public float NeutralStartingHealthFraction => Phase == MatchStagePhase.Opening ? Round switch
@@ -77,7 +77,7 @@ namespace MoeChess.Combat
 			{
 				return round switch
 				{
-					1 => Pvp(stage, round, phase, MatchRoundType.AugmentSelection, 30),
+					1 => Pvp(stage, round, phase, MatchRoundType.ShardSelection, 30),
 					4 => Event(stage, round, phase, MatchRoundType.Carousel, 0),
 					7 => Neutral(stage, round, phase, 5),
 					_ => Pvp(stage, round, phase)
@@ -88,7 +88,7 @@ namespace MoeChess.Combat
 			{
 				return round switch
 				{
-					2 => Pvp(stage, round, phase, MatchRoundType.AugmentSelection, 30),
+					2 => Pvp(stage, round, phase, MatchRoundType.ShardSelection, 30),
 					4 => Event(stage, round, phase, MatchRoundType.SpecialEvent, 30),
 					7 => Neutral(stage, round, phase, 5),
 					_ => Pvp(stage, round, phase)

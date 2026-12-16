@@ -1,40 +1,84 @@
 using System;
 using System.Collections.Generic;
 using Godot;
+using System.Linq;
 using MoeChess.UI;
 
 public partial class SynergyUI : CanvasLayer
 {
-	public const float RowWidth = 230f;
-	public const float RowHeight = 54f;
-	private const float TooltipWidth = 420f;
-	private const int RowNameFontSize = 15;
-	private const int RowDetailFontSize = 12;
-	private const int TooltipNameFontSize = 20;
-	private const int TooltipTextFontSize = 14;
+	private SidebarMetrics Metrics => LeftSidebarLayout.Compute(GetViewport().GetVisibleRect().Size);
+    private static SidebarMetrics CurrentMetrics => LeftSidebarLayout.Compute(Instance?.GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080));
+    public static float RowWidth => CurrentMetrics.SynergyWidth;
+	public static float RowHeight => CurrentMetrics.SynergyRowHeight;
+	public const float SidebarHeightRatio = 0.55f;
+	public const float SidebarTopRatio = (1f - SidebarHeightRatio) / 2f;
+	private static float TooltipWidth => CurrentMetrics.TooltipWidth;
+	private static int RowNameFontSize => CurrentMetrics.SynergyNameFontSize;
+	private static int RowDetailFontSize => CurrentMetrics.SynergyDetailFontSize;
+	private static int TooltipNameFontSize => CurrentMetrics.TooltipTitleFontSize;
+	private static int TooltipTextFontSize => CurrentMetrics.TooltipBodyFontSize;
 	public bool _tooltipPinned;
 	public bool _unitDetailPinned;
+	private bool _itemInteractionActive;
+	private bool _shopInteractionActive;
+	private bool _shopTooltipVisible, _shopDetailVisible;
+	public void SetShopInteraction(bool active)
+	{
+		if (_shopInteractionActive == active) return;
+		_shopInteractionActive = active;
+		if (active)
+		{
+			_shopTooltipVisible = _tooltipPanel.Visible;
+			_shopDetailVisible = _unitDetailPanel.Visible;
+			_tooltipPanel.Hide();
+			_unitDetailPanel.Hide();
+		}
+		else
+		{
+			_tooltipPanel.Visible = _shopTooltipVisible && _tooltipPinned;
+			_unitDetailPanel.Visible = _shopDetailVisible && _unitDetailPinned;
+		}
+		SyncTooltipInputState();
+	}
 	public static SynergyUI Instance { get; private set; }
+	public bool BlocksItemPreview(Vector2 position) =>
+		_rowItems.Any(row => row.IsVisibleInTree() && row.GetGlobalRect().HasPoint(position))
+        || (_previousPageButton?.IsVisibleInTree() == true && _previousPageButton.GetGlobalRect().HasPoint(position))
+        || (_nextPageButton?.IsVisibleInTree() == true && _nextPageButton.GetGlobalRect().HasPoint(position))
+		|| (_tooltipPanel?.IsVisibleInTree() == true && _tooltipPanel.GetGlobalRect().HasPoint(position))
+		|| (_unitDetailPanel?.IsVisibleInTree() == true && _unitDetailPanel.GetGlobalRect().HasPoint(position));
+	public float SidebarTop => _sidebarContainer?.Position.Y ?? 0f;
+	public bool IsSidebarVisible => _sidebarContainer?.Visible == true;
+	public float SidebarPanelHeight => Metrics.BodyHeight;
+    public void SetInventoryWidth(float _) => UpdateSidebarBounds();
+    public void SyncLayout() => UpdateSidebarBounds();
+    private SynergyRowItem _hoveredRow;
+    private bool _pendingTooltipClose;
+    private float _hoverCloseTimer;
+    private string _detailUnitName;
 
 	private Control _sidebarContainer;
+	private VBoxContainer _sidebarVBox;
 	private VBoxContainer _rowsVBox;
+	private Button _previousPageButton;
+	private Button _nextPageButton;
+	private int _pageIndex;
+	private int _lastScoutedPlayerId = -1;
 
-	// Tooltip Controls 
+	// Tooltip Controls
 	private PanelContainer _tooltipPanel;
 	private Label _tooltipHeaderName;
-	private TextureRect _tooltipHeaderIcon;
-	private Label _tooltipHeaderIconLabel;
 	private RichTextLabel _tooltipDescLabel;
 	private VBoxContainer _tooltipTiersVBox;
 	private HFlowContainer _tooltipUnitsGrid;
 
 	// Unit Detail Card Controls (Top Right Inspect)
 	private PanelContainer _unitDetailPanel;
-	private PanelContainer _unitDetailIconBox;
-	private TextureRect _unitDetailIcon;
+
+
 	private Label _unitDetailName;
-	private HFlowContainer _unitDetailSynergies;
-	private Label _unitDetailAbilityTitle;
+	private Label _unitDetailTags;
+
 
 	private readonly List<SynergyRowItem> _rowItems = new();
 	private readonly List<UnitBase> _sceneUnits = new();
@@ -53,6 +97,7 @@ public partial class SynergyUI : CanvasLayer
 	public override void _ExitTree()
 	{
 		DisconnectSynergyEvents();
+		if (GetViewport() != null) GetViewport().SizeChanged -= OnViewportSizeChanged;
 		if (Instance == this) Instance = null;
 		base._ExitTree();
 	}
@@ -62,15 +107,15 @@ public partial class SynergyUI : CanvasLayer
 	public bool HasSynergyForPlayer(int playerNumber, string synergyId) => SynergyManager.HasActiveSynergy(playerNumber, synergyId);
 	public int GetTotalRegisteredSynergies() => SynergyTable.All.Count;
 	public bool IsSynergyRegistered(string synergyId) => SynergyTable.HasSynergy(synergyId);
-	public string FormatDescriptionForSynergy(string synergyId, int activeTier = 0) => 
+	public string FormatDescriptionForSynergy(string synergyId, int activeTier = 0) =>
 		FormatDescriptionForSynergy(PlayerManager.Instance?.CurrentScoutedPlayerId ?? 1, synergyId, activeTier);
 
-	public string FormatDescriptionForSynergy(int playerNumber, string synergyId, int activeTier = 0) => 
+	public string FormatDescriptionForSynergy(int playerNumber, string synergyId, int activeTier = 0) =>
 		SynergyTable.FormatDescriptionForPlayer(playerNumber, synergyId, activeTier);
 	public string FormatTierEffectForSynergy(string synergyId, int tierIndex, int activeTier = 0) => SynergyTable.Get(synergyId)?.FormatTierEffect(tierIndex, activeTier) ?? "";
 	public void LockCombat() => SynergyManager.LockCombatSynergies();
 	public void UnlockCombat() => SynergyManager.UnlockCombatSynergies();
-	public int GetVisibleRowsCount() => _visibleStatuses.Count;
+	public int GetVisibleRowsCount() => _rowItems.Count(row => row.Visible);
 
 	public float GetBonusStatValue(string synergyId, int statIndex, int tier) => SynergyTable.Get(synergyId)?.GetBonusStatValue(statIndex, tier) ?? 0f;
 	public float GetBonusEffectValue(string synergyId, int effectIndex, int tier) => SynergyTable.Get(synergyId)?.GetBonusEffectValue(effectIndex, tier) ?? 0f;
@@ -91,6 +136,7 @@ public partial class SynergyUI : CanvasLayer
 	{
 		Layer = 9; // Below inspect card (10)
 		BuildUI();
+		GetViewport().SizeChanged += OnViewportSizeChanged;
 		SetProcess(false);
 		SetProcessInput(false);
 		ConnectSynergyEvents();
@@ -141,8 +187,13 @@ public partial class SynergyUI : CanvasLayer
 	private void OnUnitEconomyEvent(int _, UnitBase __, int ___) => RequestSynergyRefresh();
 	private void OnPlayerScoutedEvent(int _, string __) => RequestSynergyRefresh();
 	private void OnCombatPhaseChangedEvent(string _) => RequestSynergyRefresh();
-	private void OnCombatUnitDiedEvent(UnitBase _)
+	private void OnCombatUnitDiedEvent(UnitBase deadUnit)
 	{
+		if (deadUnit != null && PlayerManager.Instance != null
+			&& deadUnit.BoardId != PlayerManager.Instance.GetActiveBoardForScouting(PlayerManager.Instance.CurrentScoutedPlayerId))
+		{
+			return;
+		}
 		if (!SynergyManager.IsCombatLocked || (_tooltipPanel != null && _tooltipPanel.Visible))
 		{
 			RequestSynergyRefresh();
@@ -164,43 +215,24 @@ public partial class SynergyUI : CanvasLayer
 		UpdateSynergies();
 	}
 
-	private void ClampTooltipPanels()
-	{
-		if (!GodotObject.IsInstanceValid(this) || !IsInsideTree()) return;
-		var viewportSize = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
-
-		if (_tooltipPanel != null && _tooltipPanel.Visible)
-		{
-			_tooltipPanel.ResetSize();
-			float panelH = _tooltipPanel.Size.Y;
-			float posY = Mathf.Clamp(_tooltipPanel.Position.Y, 20, Mathf.Max(20, viewportSize.Y - panelH - 20));
-			if (Mathf.Abs(_tooltipPanel.Position.Y - posY) > 0.5f)
-			{
-				_tooltipPanel.Position = new Vector2(_tooltipPanel.Position.X, posY);
-			}
-		}
-
-		if (_unitDetailPanel != null && _unitDetailPanel.Visible)
-		{
-			_unitDetailPanel.ResetSize();
-			float panelH = _unitDetailPanel.Size.Y;
-			float idealX = (_tooltipPanel != null && _tooltipPanel.Visible)
-				? _tooltipPanel.Position.X + _tooltipPanel.Size.X + 12
-				: _unitDetailPanel.Position.X;
-
-			if (idealX + TooltipWidth + 20 > viewportSize.X && _tooltipPanel != null && _tooltipPanel.Position.X - TooltipWidth - 12 >= 10)
-			{
-				idealX = _tooltipPanel.Position.X - TooltipWidth - 12;
-			}
-
-			float idealY = (_tooltipPanel != null && _tooltipPanel.Visible)
-				? _tooltipPanel.Position.Y
-				: _unitDetailPanel.Position.Y;
-			idealY = Mathf.Clamp(idealY, 20, Mathf.Max(20, viewportSize.Y - panelH - 20));
-
-			_unitDetailPanel.Position = new Vector2(idealX, idealY);
-		}
-	}
+    private void ClampTooltipPanels()
+    {
+        if (!IsInsideTree()) return;
+        var m = Metrics;
+        var view = GetViewport().GetVisibleRect().Size;
+        if (_tooltipPanel?.Visible == true)
+        {
+            LeftSidebarLayout.FitTooltipPanel(_tooltipPanel, m.TooltipWidth);
+            float x = GodotObject.IsInstanceValid(_hoveredRow) && _hoveredRow.Visible
+                ? _hoveredRow.GlobalPosition.X + _hoveredRow.Size.X + 8f : _tooltipPanel.Position.X;
+            _tooltipPanel.Position = new Vector2(Mathf.Round(x), Mathf.Round(Mathf.Clamp(_tooltipPanel.Position.Y, 8, Mathf.Max(8, view.Y - _tooltipPanel.Size.Y - 8))));
+        }
+        if (_unitDetailPanel?.Visible == true)
+        {
+            LeftSidebarLayout.FitTooltipPanel(_unitDetailPanel, m.UnitTooltipWidth);
+            PositionUnitDetailNearCursor();
+        }
+    }
 
 	private void SyncTooltipInputState()
 	{
@@ -217,16 +249,23 @@ public partial class SynergyUI : CanvasLayer
 		_sidebarContainer = new Control();
 		_sidebarContainer.Name = "SynergySidebar";
 		_sidebarContainer.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
-		_sidebarContainer.OffsetLeft = 20;
-		_sidebarContainer.OffsetTop = 188;
-		_sidebarContainer.CustomMinimumSize = new Vector2(250, 0);
-		_sidebarContainer.MouseFilter = Control.MouseFilterEnum.Pass;
+		_sidebarContainer.MouseFilter = Control.MouseFilterEnum.Ignore;
 		AddChild(_sidebarContainer);
 
+		_sidebarVBox = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
+		_sidebarVBox.AddThemeConstantOverride("separation", 6);
+		_sidebarContainer.AddChild(_sidebarVBox);
+        _sidebarVBox.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+		_previousPageButton = CreatePageButton("▲", () => ChangePage(-1));
+		_sidebarVBox.AddChild(_previousPageButton);
 		_rowsVBox = new VBoxContainer();
 		_rowsVBox.Name = "SynergyRows";
 		_rowsVBox.AddThemeConstantOverride("separation", 6);
-		_sidebarContainer.AddChild(_rowsVBox);
+		_rowsVBox.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
+		_sidebarVBox.AddChild(_rowsVBox);
+		_nextPageButton = CreatePageButton("▼", () => ChangePage(1));
+		_sidebarVBox.AddChild(_nextPageButton);
+		UpdateSidebarBounds();
 
 		// 2. Hover Tooltip Card (Matching Image 2 Reference)
 		BuildTooltip();
@@ -235,14 +274,101 @@ public partial class SynergyUI : CanvasLayer
 		BuildUnitDetailCard();
 	}
 
+	private Button CreatePageButton(string text, Action pressed)
+	{
+		var button = new Button { Text = text, CustomMinimumSize = new Vector2(RowWidth, CurrentMetrics.SynergyPageButtonHeight), CustomMaximumSize = new Vector2(RowWidth, CurrentMetrics.SynergyPageButtonHeight), FocusMode = Control.FocusModeEnum.None, Visible = false };
+		button.Pressed += pressed;
+		return button;
+	}
+
+	private void OnViewportSizeChanged()
+	{
+		UpdateSidebarBounds();
+		MoeChess.Shards.ShardUI.Instance?.SyncLayout();
+		ItemInventoryUI.Instance?.SyncLayout();
+		RequestSynergyRefresh();
+	}
+
+    private void UpdateSidebarBounds()
+    {
+        if (_sidebarContainer == null) return;
+        var m = Metrics;
+        _sidebarContainer.Position = m.SynergyRect.Position;
+        _sidebarContainer.CustomMinimumSize = _sidebarContainer.CustomMaximumSize = _sidebarContainer.Size = m.SynergyRect.Size;
+        _sidebarVBox.AddThemeConstantOverride("separation", (int)m.SynergyRowGap);
+        _rowsVBox.AddThemeConstantOverride("separation", (int)m.SynergyRowGap);
+        float innerWidth = m.SynergyWidth;
+        foreach (var button in new[] { _previousPageButton, _nextPageButton })
+            button.CustomMinimumSize = button.CustomMaximumSize = new Vector2(innerWidth, m.SynergyPageButtonHeight);
+        BindVisibleRows();
+        if (_tooltipPanel != null)
+        {
+            SyncTooltipMetrics();
+            if (_hoveredStatus != null && _tooltipPanel.Visible) ShowTooltip(_hoveredStatus, _tooltipPanel.Position);
+            if (_unitDetailPanel?.Visible == true && _detailUnitName != null) ShowUnitDetail(_detailUnitName);
+        }
+    }
+
+	private void ChangePage(int delta)
+	{
+		_pageIndex = Math.Max(0, _pageIndex + delta);
+		if (_tooltipPanel.Visible || _tooltipPinned) HideTooltipNow();
+		BindVisibleRows();
+	}
+
+	internal static int CalculatePageCapacity(float height, int buttons)
+	{
+		float rowStep = RowHeight + CurrentMetrics.SynergyRowGap;
+		float buttonStep = CurrentMetrics.SynergyPageButtonHeight + CurrentMetrics.SynergyRowGap;
+		return Math.Max(1, Mathf.FloorToInt((height + CurrentMetrics.SynergyRowGap - buttons * buttonStep) / rowStep));
+	}
+
+	internal static (int Page, int Start, int Count, int Pages) CalculatePage(float height, int total, int page)
+	{
+		int full = CalculatePageCapacity(height, 0);
+		int edge = CalculatePageCapacity(height, 1);
+		int middle = CalculatePageCapacity(height, 2);
+		if (total <= full) return (0, 0, total, 1);
+		int pages = 2 + Math.Max(0, Mathf.CeilToInt(Math.Max(0, total - 2 * edge) / (float)middle));
+		page = Math.Clamp(page, 0, pages - 1);
+		int start = page == 0 ? 0 : edge + (page - 1) * middle;
+		int capacity = page == 0 || page == pages - 1 ? edge : middle;
+		return (page, start, Math.Min(capacity, Math.Max(0, total - start)), pages);
+	}
+
+	private void BindVisibleRows()
+	{
+		if (_sidebarContainer == null) return;
+		var page = CalculatePage(Metrics.BodyHeight, _visibleStatuses.Count, _pageIndex);
+		_pageIndex = page.Page;
+		_previousPageButton.Visible = page.Pages > 1 && _pageIndex > 0;
+		_nextPageButton.Visible = page.Pages > 1 && _pageIndex < page.Pages - 1;
+        _sidebarContainer.Visible = true;
+		while (_rowItems.Count < page.Count)
+		{
+			var row = new SynergyRowItem(this);
+			_rowsVBox.AddChild(row);
+			_rowItems.Add(row);
+		}
+		int start = page.Start;
+		for (int i = 0; i < _rowItems.Count; i++)
+		{
+			int statusIndex = start + i;
+			bool visible = i < page.Count && statusIndex < _visibleStatuses.Count;
+			_rowItems[i].Visible = visible;
+			_rowItems[i].SyncLayout(Metrics);
+            if (visible) _rowItems[i].Bind(_visibleStatuses[statusIndex]);
+		}
+	}
+
 	private static Control CreateDivider()
 	{
 		var divider = new Panel();
-		divider.CustomMinimumSize = new Vector2(TooltipWidth - 36, 1);
+		divider.CustomMinimumSize = new Vector2(0, 1);
 		divider.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
 		var lineStyle = new StyleBoxFlat
 		{
-			BgColor = new Color(0.40f, 0.45f, 0.55f, 0.90f)
+			BgColor = LeftSidebarLayout.DividerColor
 		};
 		divider.AddThemeStyleboxOverride("panel", lineStyle);
 		return divider;
@@ -255,61 +381,28 @@ public partial class SynergyUI : CanvasLayer
 		_tooltipPanel.Visible = false;
 		_tooltipPanel.MouseFilter = Control.MouseFilterEnum.Stop;
 		_tooltipPanel.MouseExited += OnTooltipMouseExited;
+        _tooltipPanel.MouseEntered += CancelTooltipClose;
 		_tooltipPanel.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
 		_tooltipPanel.CustomMinimumSize = new Vector2(TooltipWidth, 0);
 
-		_tooltipPanel.AddThemeStyleboxOverride("panel", UiTokens.GetStyleBox(_tooltipPanel, UiTokens.TooltipPanel));
+		_tooltipPanel.AddThemeStyleboxOverride("panel", LeftSidebarLayout.CreateTooltipStyle(_tooltipPanel));
 
 		var tooltipVBox = new VBoxContainer();
 		tooltipVBox.AddThemeConstantOverride("separation", 10);
 		tooltipVBox.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
 		tooltipVBox.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-		tooltipVBox.CustomMinimumSize = new Vector2(TooltipWidth - 36, 0);
+		tooltipVBox.CustomMinimumSize = new Vector2(TooltipWidth - 24, 0);
 		_tooltipPanel.AddChild(tooltipVBox);
 
-		// Section 1: Header Row: [Small Icon] [Trait/Origin Name]
-		var headerHBox = new HBoxContainer();
-		headerHBox.AddThemeConstantOverride("separation", 10);
-
-		var iconBox = new PanelContainer();
-		iconBox.CustomMinimumSize = new Vector2(34, 34);
-		iconBox.SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter;
-		iconBox.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
-		iconBox.ClipContents = true;
-		var circleStyle = new StyleBoxFlat
-		{
-			BgColor = new Color(0.18f, 0.20f, 0.26f, 0.95f),
-			CornerRadiusTopLeft = 999,
-			CornerRadiusTopRight = 999,
-			CornerRadiusBottomLeft = 999,
-			CornerRadiusBottomRight = 999
-		};
-		iconBox.AddThemeStyleboxOverride("panel", circleStyle);
-
-		_tooltipHeaderIcon = new TextureRect();
-		ScaleAdaptiveRenderOptimizer.ApplyToUiIcon(_tooltipHeaderIcon, circularMask: true);
-		_tooltipHeaderIcon.ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize;
-		_tooltipHeaderIcon.StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered;
-		_tooltipHeaderIcon.CustomMinimumSize = new Vector2(30, 30);
-		_tooltipHeaderIcon.MouseFilter = Control.MouseFilterEnum.Ignore;
-		iconBox.AddChild(_tooltipHeaderIcon);
-
-		_tooltipHeaderIconLabel = new Label();
-		_tooltipHeaderIconLabel.HorizontalAlignment = HorizontalAlignment.Center;
-		_tooltipHeaderIconLabel.VerticalAlignment = VerticalAlignment.Center;
-		_tooltipHeaderIconLabel.AddThemeFontSizeOverride("font_size", 12);
-		_tooltipHeaderIconLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
-		iconBox.AddChild(_tooltipHeaderIconLabel);
-
-		headerHBox.AddChild(iconBox);
-
-		_tooltipHeaderName = new Label();
-		_tooltipHeaderName.Text = "Synergy Name";
-		_tooltipHeaderName.AddThemeFontSizeOverride("font_size", TooltipNameFontSize);
-		_tooltipHeaderName.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-		headerHBox.AddChild(_tooltipHeaderName);
-
-		tooltipVBox.AddChild(headerHBox);
+        _tooltipHeaderName = new Label
+        {
+            Text = "Synergy Name", HorizontalAlignment = HorizontalAlignment.Left,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            CustomMinimumSize = new Vector2(Metrics.TooltipWidth - 24f, 0),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
+        _tooltipHeaderName.AddThemeFontSizeOverride("font_size", TooltipNameFontSize);
+        tooltipVBox.AddChild(_tooltipHeaderName);
 
 		// Divider Line between Header and Description
 		tooltipVBox.AddChild(CreateDivider());
@@ -320,7 +413,7 @@ public partial class SynergyUI : CanvasLayer
 		_tooltipDescLabel.FitContent = true;
 		_tooltipDescLabel.ScrollActive = false;
 		_tooltipDescLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-		_tooltipDescLabel.CustomMinimumSize = new Vector2(TooltipWidth - 36, 0);
+		_tooltipDescLabel.CustomMinimumSize = new Vector2(TooltipWidth - 24, 0);
 		_tooltipDescLabel.AddThemeFontSizeOverride("normal_font_size", TooltipTextFontSize);
 		_tooltipDescLabel.MouseFilter = Control.MouseFilterEnum.Ignore;
 		tooltipVBox.AddChild(_tooltipDescLabel);
@@ -328,7 +421,7 @@ public partial class SynergyUI : CanvasLayer
 		// Section 3: Breakpoints List (Active tier highlighted, inactive dimmed)
 		_tooltipTiersVBox = new VBoxContainer();
 		_tooltipTiersVBox.AddThemeConstantOverride("separation", 4);
-		_tooltipTiersVBox.CustomMinimumSize = new Vector2(TooltipWidth - 36, 0);
+		_tooltipTiersVBox.CustomMinimumSize = new Vector2(TooltipWidth - 24, 0);
 		tooltipVBox.AddChild(_tooltipTiersVBox);
 		tooltipVBox.AddChild(CreateDivider());
 
@@ -336,75 +429,50 @@ public partial class SynergyUI : CanvasLayer
 		_tooltipUnitsGrid = new HFlowContainer();
 		_tooltipUnitsGrid.AddThemeConstantOverride("h_separation", UiTokens.GetSize(_tooltipUnitsGrid, UiTokens.SpaceSm));
 		_tooltipUnitsGrid.AddThemeConstantOverride("v_separation", UiTokens.GetSize(_tooltipUnitsGrid, UiTokens.SpaceSm));
-		_tooltipUnitsGrid.CustomMinimumSize = new Vector2(TooltipWidth - 36, 0);
+		_tooltipUnitsGrid.CustomMinimumSize = new Vector2(TooltipWidth - 24, 0);
 		tooltipVBox.AddChild(_tooltipUnitsGrid);
 
 		AddChild(_tooltipPanel);
 	}
 
-	private void BuildUnitDetailCard()
-	{
-		_unitDetailPanel = new PanelContainer();
-		_unitDetailPanel.Name = "UnitDetailCard";
-		_unitDetailPanel.Visible = false;
-		_unitDetailPanel.MouseFilter = Control.MouseFilterEnum.Stop;
-		_unitDetailPanel.MouseExited += OnTooltipMouseExited;
-		_unitDetailPanel.SetAnchorsPreset(Control.LayoutPreset.TopLeft);
-		_unitDetailPanel.CustomMinimumSize = new Vector2(TooltipWidth, 0);
+    private void BuildUnitDetailCard()
+    {
+        _unitDetailPanel = new PanelContainer { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore, ZIndex = 12 };
+        _unitDetailPanel.AddThemeStyleboxOverride("panel", LeftSidebarLayout.CreateTooltipStyle(_unitDetailPanel));
+        var box = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ShrinkBegin };
+        box.AddThemeConstantOverride("separation", 6);
+        _unitDetailPanel.AddChild(box);
+        _unitDetailName = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart, MouseFilter = Control.MouseFilterEnum.Ignore };
+        box.AddChild(_unitDetailName);
+        var divider = CreateDivider();
+        divider.MouseFilter = Control.MouseFilterEnum.Ignore;
+        box.AddChild(divider);
+        _unitDetailTags = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart, MouseFilter = Control.MouseFilterEnum.Ignore };
+        _unitDetailTags.AddThemeColorOverride("font_color", new Color(1.0f, 0.86f, 0.45f));
+        box.AddChild(_unitDetailTags);
+        AddChild(_unitDetailPanel);
+        SyncTooltipMetrics();
+    }
 
-		_unitDetailPanel.AddThemeStyleboxOverride("panel", UiTokens.GetStyleBox(_unitDetailPanel, UiTokens.TooltipPanel));
-
-		var vbox = new VBoxContainer();
-		vbox.AddThemeConstantOverride("separation", 10);
-		vbox.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
-		vbox.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-		vbox.CustomMinimumSize = new Vector2(TooltipWidth - 36, 0);
-		_unitDetailPanel.AddChild(vbox);
-
-		// Unit header: icon and name
-		var headerHBox = new HBoxContainer();
-		headerHBox.AddThemeConstantOverride("separation", 10);
-
-		_unitDetailIconBox = new PanelContainer();
-		_unitDetailIconBox.CustomMinimumSize = new Vector2(36, 36);
-		_unitDetailIconBox.ClipContents = true;
-		_unitDetailIcon = new TextureRect();
-		_unitDetailIcon.ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize;
-		_unitDetailIcon.StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered;
-		ScaleAdaptiveRenderOptimizer.ApplyToUiIcon(_unitDetailIcon, circularMask: false);
-		_unitDetailIcon.CustomMinimumSize = new Vector2(32, 32);
-		_unitDetailIcon.MouseFilter = Control.MouseFilterEnum.Ignore;
-		_unitDetailIconBox.AddChild(_unitDetailIcon);
-		headerHBox.AddChild(_unitDetailIconBox);
-
-		_unitDetailName = new Label();
-		_unitDetailName.Text = "Unit Name";
-		_unitDetailName.AddThemeFontSizeOverride("font_size", TooltipNameFontSize);
-		_unitDetailName.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-		headerHBox.AddChild(_unitDetailName);
-		vbox.AddChild(headerHBox);
-		vbox.AddChild(CreateDivider());
-
-		// Synergy badges
-		_unitDetailSynergies = new HFlowContainer();
-		_unitDetailSynergies.AddThemeConstantOverride("h_separation", 6);
-		_unitDetailSynergies.AddThemeConstantOverride("v_separation", 4);
-		_unitDetailSynergies.CustomMinimumSize = new Vector2(TooltipWidth - 36, 0);
-		vbox.AddChild(_unitDetailSynergies);
-		vbox.AddChild(CreateDivider());
-
-		// Ability name and mana cost
-		_unitDetailAbilityTitle = new Label();
-		_unitDetailAbilityTitle.Text = "Ability";
-		_unitDetailAbilityTitle.AddThemeFontSizeOverride("font_size", 15);
-		_unitDetailAbilityTitle.AddThemeColorOverride("font_color", new Color(0.35f, 0.70f, 1.0f));
-		vbox.AddChild(_unitDetailAbilityTitle);
-
-		AddChild(_unitDetailPanel);
-	}
+    private void SyncTooltipMetrics()
+    {
+        var m = Metrics;
+        var size = new Vector2(m.TooltipWidth - 24f, 0);
+        ((Control)_tooltipPanel.GetChild(0)).CustomMinimumSize = size;
+        _tooltipDescLabel.CustomMinimumSize = _tooltipTiersVBox.CustomMinimumSize = _tooltipUnitsGrid.CustomMinimumSize = size;
+        _tooltipHeaderName.AddThemeFontSizeOverride("font_size", m.TooltipTitleFontSize);
+        _tooltipDescLabel.AddThemeFontSizeOverride("normal_font_size", m.TooltipBodyFontSize);
+        _tooltipHeaderName.CustomMinimumSize = size;
+        if (_unitDetailPanel == null) return;
+        var unitSize = new Vector2(m.UnitTooltipWidth - 24f, 0);
+        ((Control)_unitDetailPanel.GetChild(0)).CustomMinimumSize = unitSize;
+        _unitDetailName.CustomMinimumSize = _unitDetailTags.CustomMinimumSize = unitSize;
+        _unitDetailName.AddThemeFontSizeOverride("font_size", m.TooltipTitleFontSize);
+        _unitDetailTags.AddThemeFontSizeOverride("font_size", m.TooltipBodyFontSize);
+    }
 
 	public static ShaderMaterial CreateCircularIconMaterial() =>
-		ScaleAdaptiveRenderOptimizer.GetUiIconMaterial(circularMask: true);
+		ScaleAdaptiveRenderOptimizer.GetUiIconMaterial(circularMask: false);
 
 	public static string GetTierColor(int tierIndex, int tierCount)
 	{
@@ -440,6 +508,11 @@ public partial class SynergyUI : CanvasLayer
 	public void UpdateSynergies()
 	{
 		int targetPlayerId = PlayerManager.Instance?.CurrentScoutedPlayerId ?? 1;
+		if (_lastScoutedPlayerId != targetPlayerId)
+		{
+			_lastScoutedPlayerId = targetPlayerId;
+			_pageIndex = 0;
+		}
 		var units = FindSceneUnits();
 		int sig = 17;
 		sig = sig * 31 + targetPlayerId;
@@ -454,7 +527,7 @@ public partial class SynergyUI : CanvasLayer
 		}
 
 		// When board is unchanged, do not thrash ShowTooltip!
-		if (sig == _lastUnitsSignature && _rowItems.Count == _visibleStatuses.Count)
+		if (sig == _lastUnitsSignature)
 		{
 			if (_hoveredStatus != null && _tooltipPanel.Visible)
 			{
@@ -462,7 +535,8 @@ public partial class SynergyUI : CanvasLayer
 				_tooltipDescLabel.Text = SynergyTable.FormatDescriptionForPlayer(
 					_hoveredStatus.PlayerNumber, definition.Id, _hoveredStatus.ActiveTier)
 					.Replace("[b]", "", StringComparison.OrdinalIgnoreCase)
-					.Replace("[/b]", "", StringComparison.OrdinalIgnoreCase) + "\n";
+					.Replace("[/b]", "", StringComparison.OrdinalIgnoreCase);
+                CallDeferred(nameof(ClampTooltipPanels));
 			}
 			return;
 		}
@@ -497,32 +571,9 @@ public partial class SynergyUI : CanvasLayer
 			return string.Compare(a.Definition.Name, b.Definition.Name, StringComparison.OrdinalIgnoreCase);
 		});
 
-		// Synchronize row items using pooling (toggle Visible instead of QueueFree)
-		while (_rowItems.Count < _visibleStatuses.Count)
-		{
-			var row = new SynergyRowItem(this);
-			_rowsVBox.AddChild(row);
-			_rowItems.Add(row);
-		}
-
-		for (int i = 0; i < _rowItems.Count; i++)
-		{
-			if (i < _visibleStatuses.Count)
-			{
-				_rowItems[i].Visible = true;
-				_rowItems[i].Bind(_visibleStatuses[i]);
-			}
-			else
-			{
-				_rowItems[i].Visible = false;
-			}
-		}
-
-		// Auto-fit height for sidebar based on rows
+		// Page through complete rows while keeping the sidebar fixed to the viewport.
 		_rowsVBox.ResetSize();
-		float rowsH = _rowsVBox.GetCombinedMinimumSize().Y;
-		_sidebarContainer.CustomMinimumSize = new Vector2(RowWidth, rowsH);
-		_sidebarContainer.Size = new Vector2(RowWidth, rowsH);
+		BindVisibleRows();
 
 		// Refresh tooltip only if currently hovered and state changed
 		if (_hoveredStatus != null && _tooltipPanel.Visible)
@@ -571,31 +622,23 @@ public partial class SynergyUI : CanvasLayer
 		return _sceneUnits;
 	}
 
-	public void ShowTooltip(SynergyStatus status, Vector2 targetScreenPos)
+	public void ShowTooltip(SynergyStatus status, Vector2 targetScreenPos, SynergyRowItem row = null)
 	{
+		if (ShopUI.Instance?.IsHoldingCard == true) return;
+		if (_itemInteractionActive) return;
 		if (_hoveredStatus == null || _hoveredStatus.Definition.Id != status.Definition.Id)
 		{
 			// Initial synergy description panel changed -> unpin and hide unit detail
 			_unitDetailPinned = false;
 			HideUnitDetail();
 		}
+        CancelTooltipClose();
+        if (row != null) _hoveredRow = row;
+        SyncTooltipMetrics();
 		_hoveredStatus = status;
 		var def = status.Definition;
 
-		// 1. Header: Icon + Name
 		_tooltipHeaderName.Text = def.Name;
-		if (!string.IsNullOrEmpty(def.IconPath) && ResourceLoader.Exists(def.IconPath))
-		{
-			_tooltipHeaderIcon.Texture = GD.Load<Texture2D>(def.IconPath);
-			_tooltipHeaderIcon.Visible = true;
-			_tooltipHeaderIconLabel.Visible = false;
-		}
-		else
-		{
-			_tooltipHeaderIconLabel.Text = def.Icon;
-			_tooltipHeaderIconLabel.Visible = true;
-			_tooltipHeaderIcon.Visible = false;
-		}
 
 		// 2. Formatted Description
 		_tooltipDescLabel.Text = SynergyTable.FormatDescriptionForPlayer(status.PlayerNumber, def.Id, status.ActiveTier)
@@ -623,7 +666,7 @@ public partial class SynergyUI : CanvasLayer
 				tierLabel.FitContent = true;
 				tierLabel.ScrollActive = false;
 				tierLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-				tierLabel.CustomMinimumSize = new Vector2(TooltipWidth - 36, 0);
+				tierLabel.CustomMinimumSize = new Vector2(TooltipWidth - 24, 0);
 				tierLabel.AddThemeFontSizeOverride("normal_font_size", TooltipTextFontSize);
 
 				string tierEffect = def.FormatTierEffect(i, status.ActiveTier);
@@ -650,14 +693,16 @@ public partial class SynergyUI : CanvasLayer
 			child.QueueFree();
 		}
 
-		foreach (var unitName in def.Units)
+		var synergyUnits = SynergyTable.GetUnitsForSynergy(def.Id);
+        foreach (UnitData unitData in synergyUnits)
 		{
-			var unitData = UnitRegistry.Get(unitName) ?? GameDatabase.GetUnit(unitName);
+			string unitName = unitData.Name;
+            int iconPx = Metrics.MiniUnitIconPx;
 			int cost = unitData?.Cost ?? 1;
 			string iconPath = unitData?.IconPath ?? "";
 
 			var unitBox = new PanelContainer();
-			unitBox.CustomMinimumSize = new Vector2(36, 36);
+			unitBox.CustomMinimumSize = unitBox.CustomMaximumSize = new Vector2(iconPx + 4, iconPx + 4);
 			unitBox.ClipContents = true;
 			unitBox.MouseFilter = Control.MouseFilterEnum.Stop;
 
@@ -678,23 +723,24 @@ public partial class SynergyUI : CanvasLayer
 				BorderWidthTop = 2,
 				BorderWidthRight = 2,
 				BorderWidthBottom = 2,
-				CornerRadiusTopLeft = 4,
-				CornerRadiusTopRight = 4,
-				CornerRadiusBottomLeft = 4,
-				CornerRadiusBottomRight = 4
+				CornerRadiusTopLeft = 0,
+				CornerRadiusTopRight = 0,
+				CornerRadiusBottomLeft = 0,
+				CornerRadiusBottomRight = 0
 			};
 			unitBox.AddThemeStyleboxOverride("panel", boxStyle);
 
 			var texRect = new TextureRect();
 			texRect.ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize;
-			texRect.StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered;
-			ScaleAdaptiveRenderOptimizer.ApplyToUiIcon(texRect, circularMask: false);
-			texRect.CustomMinimumSize = new Vector2(32, 32);
+			texRect.StretchMode = TextureRect.StretchModeEnum.Scale;
+			texRect.Material = null;
+            texRect.TextureFilter = Control.TextureFilterEnum.Linear;
+			texRect.CustomMinimumSize = texRect.CustomMaximumSize = new Vector2(iconPx, iconPx);
 			texRect.MouseFilter = Control.MouseFilterEnum.Ignore;
 
-			if (!string.IsNullOrEmpty(iconPath) && ResourceLoader.Exists(iconPath))
+			if (MoeChess.Common.ResourceCache.Exists(iconPath))
 			{
-				texRect.Texture = GD.Load<Texture2D>(iconPath);
+				texRect.Texture = LeftSidebarLayout.GetCrispUnitIcon(unitData.IconPath, iconPx);
 			}
 
 			bool isOnBoard = status.ActiveUnits.Contains(unitName) || status.InactiveUnits.Contains(unitName);
@@ -709,16 +755,10 @@ public partial class SynergyUI : CanvasLayer
 
 			unitBox.AddChild(texRect);
 
-			// Instant display with 0 delay on unit detail card on top-right
+			// Show unit details immediately.
 			string capturedUnitName = unitName;
 			unitBox.MouseEntered += () => ShowUnitDetail(capturedUnitName);
-			unitBox.MouseExited += () =>
-			{
-				if (!_unitDetailPinned)
-				{
-					HideUnitDetail();
-				}
-			};
+            unitBox.MouseExited += () => { if (!_unitDetailPinned) HideUnitDetail(); };
 			unitBox.GuiInput += (ev) =>
 			{
 				if (ev is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left)
@@ -735,131 +775,45 @@ public partial class SynergyUI : CanvasLayer
 
 		_tooltipPanel.Visible = true;
 		_tooltipPanel.CustomMinimumSize = new Vector2(TooltipWidth, 0);
-		_tooltipPanel.ResetSize();
+		LeftSidebarLayout.FitTooltipPanel(_tooltipPanel, Metrics.TooltipWidth);
 		var viewportSize = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
 		float panelW = TooltipWidth;
 		float panelH = _tooltipPanel.GetCombinedMinimumSize().Y;
 		float posX = Mathf.Min(targetScreenPos.X, viewportSize.X - panelW - 20);
 		float posY = Mathf.Clamp(targetScreenPos.Y, 20, Mathf.Max(20, viewportSize.Y - panelH - 20));
-		_tooltipPanel.Position = new Vector2(posX, posY);
-		_tooltipPanel.Size = new Vector2(panelW, panelH);
+		_tooltipPanel.Position = new Vector2(Mathf.Round(posX), Mathf.Round(posY));
+        ClampTooltipPanels();
+
 		SyncTooltipInputState();
 		CallDeferred(nameof(ClampTooltipPanels));
 	}
 
-	public void ShowUnitDetail(string unitName)
-	{
-		var unitData = UnitRegistry.Get(unitName) ?? GameDatabase.GetUnit(unitName);
-		if (unitData == null || _unitDetailPanel == null) return;
-
-		_unitDetailName.Text = unitData.Name;
-		_unitDetailIconBox.AddThemeStyleboxOverride("panel", new StyleBoxFlat
-		{
-			BgColor = new Color(0.05f, 0.05f, 0.08f, 0.95f),
-			BorderColor = new Color(0.30f, 0.34f, 0.40f, 1.0f),
-			BorderWidthLeft = 1,
-			BorderWidthTop = 1,
-			BorderWidthRight = 1,
-			BorderWidthBottom = 1,
-			CornerRadiusTopLeft = 4,
-			CornerRadiusTopRight = 4,
-			CornerRadiusBottomLeft = 4,
-			CornerRadiusBottomRight = 4
-		});
-
-		if (!string.IsNullOrEmpty(unitData.IconPath) && ResourceLoader.Exists(unitData.IconPath))
-		{
-			_unitDetailIcon.Texture = GD.Load<Texture2D>(unitData.IconPath);
-		}
-		else
-		{
-			_unitDetailIcon.Texture = null;
-		}
-
-		foreach (var child in _unitDetailSynergies.GetChildren())
-		{
-			_unitDetailSynergies.RemoveChild(child);
-			child.QueueFree();
-		}
-
-		var allSyns = new List<(string Name, bool IsOrigin)>();
-		if (unitData.Origins != null)
-		{
-			foreach (var origin in unitData.Origins)
-				if (!string.IsNullOrEmpty(origin)) allSyns.Add((origin, true));
-		}
-		if (unitData.Traits != null)
-		{
-			foreach (var trait in unitData.Traits)
-				if (!string.IsNullOrEmpty(trait)) allSyns.Add((trait, false));
-		}
-
-		foreach (var synergy in allSyns)
-		{
-			var badge = new PanelContainer();
-			var badgeStyle = new StyleBoxFlat
-			{
-				BgColor = new Color(0.15f, 0.18f, 0.24f, 0.90f),
-				BorderColor = synergy.IsOrigin ? UiTokens.GetColor(UiTokens.SynergyGold) : UiTokens.GetColor(UiTokens.SynergySilver),
-				BorderWidthLeft = 1,
-				BorderWidthTop = 1,
-				BorderWidthRight = 1,
-				BorderWidthBottom = 1,
-				CornerRadiusTopLeft = 4,
-				CornerRadiusTopRight = 4,
-				CornerRadiusBottomLeft = 4,
-				CornerRadiusBottomRight = 4,
-				ContentMarginLeft = 8,
-				ContentMarginRight = 8,
-				ContentMarginTop = 3,
-				ContentMarginBottom = 3
-			};
-			badge.AddThemeStyleboxOverride("panel", badgeStyle);
-			var label = new Label();
-			label.Text = synergy.Name;
-			label.AddThemeFontSizeOverride("font_size", 12);
-			badge.AddChild(label);
-			_unitDetailSynergies.AddChild(badge);
-		}
-
-		var abilityDef = UnitAbilities.GetDefinition(unitData.AbilityId);
-		var abilityData = GameDatabase.GetAbility(unitData.AbilityId);
-		string abilityName = !string.IsNullOrEmpty(abilityDef?.Name) ? abilityDef.Name : abilityData?.Name ?? "Standard Attack";
-		int manaCost = abilityData?.ManaCost ?? 0;
-		_unitDetailAbilityTitle.Text = abilityName + (manaCost > 0 ? $" ({manaCost} Mana)" : "");
-
-		// Position beside origin/trait detail card
-		var viewportSize = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
-		_unitDetailPanel.Visible = true;
-		_unitDetailPanel.CustomMinimumSize = new Vector2(TooltipWidth, 0);
-		_unitDetailPanel.ResetSize();
-
-		float posX = (_tooltipPanel != null && _tooltipPanel.Visible)
-			? _tooltipPanel.Position.X + _tooltipPanel.Size.X + 12
-			: viewportSize.X - TooltipWidth - 20;
-
-		if (posX + TooltipWidth + 20 > viewportSize.X)
-		{
-			if (_tooltipPanel != null && _tooltipPanel.Visible && _tooltipPanel.Position.X - TooltipWidth - 12 >= 10)
-			{
-				posX = _tooltipPanel.Position.X - TooltipWidth - 12;
-			}
-			else
-			{
-				posX = Mathf.Max(10, viewportSize.X - TooltipWidth - 20);
-			}
-		}
-
-		float posY = (_tooltipPanel != null && _tooltipPanel.Visible)
-			? _tooltipPanel.Position.Y
-			: 20;
-		float panelH = _unitDetailPanel.GetCombinedMinimumSize().Y;
-		posY = Mathf.Clamp(posY, 20, Mathf.Max(20, viewportSize.Y - panelH - 20));
-
-		_unitDetailPanel.Position = new Vector2(posX, posY);
-		SyncTooltipInputState();
-		CallDeferred(nameof(ClampTooltipPanels));
-	}
+    public void ShowUnitDetail(string unitName)
+    {
+        if (ShopUI.Instance?.IsHoldingCard == true || _itemInteractionActive) return;
+        var unitData = UnitRegistry.Get(unitName) ?? GameDatabase.GetUnit(unitName);
+        if (unitData == null) return;
+        CancelTooltipClose();
+        _detailUnitName = unitName;
+        SyncTooltipMetrics();
+        _unitDetailName.Text = unitData.Name;
+        _unitDetailName.AddThemeColorOverride("font_color", Colors.White);
+        var parts = new List<string>();
+        foreach (var name in (unitData.Origins ?? Array.Empty<string>()).Concat(unitData.Traits ?? Array.Empty<string>()))
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            string displayName = SynergyTable.Get(name)?.Name ?? name;
+            if (!string.IsNullOrWhiteSpace(displayName)) parts.Add(displayName);
+        }
+        _unitDetailTags.Text = string.Join(" | ", parts);
+        _unitDetailTags.Visible = parts.Count > 0;
+        _unitDetailPanel.Show();
+        LeftSidebarLayout.FitTooltipPanel(_unitDetailPanel, Metrics.UnitTooltipWidth);
+        PositionUnitDetailNearCursor();
+        SetProcess(true);
+        SyncTooltipInputState();
+        CallDeferred(nameof(ClampTooltipPanels));
+    }
 
 	public void HideUnitDetail()
 	{
@@ -873,6 +827,7 @@ public partial class SynergyUI : CanvasLayer
 
 	public void HideTooltip()
 	{
+		if (_shopInteractionActive) return;
 		if (_tooltipPinned || IsPointerOverTooltipOrRows()) return;
 		_unitDetailPinned = false;
 		HideTooltipNow();
@@ -894,6 +849,8 @@ public partial class SynergyUI : CanvasLayer
 
 	public override void _Input(InputEvent inputEvent)
 	{
+		if (ShopUI.Instance?.IsHoldingCard == true) return;
+		if (_itemInteractionActive) return;
 		// Any mouse click outside card unpins and hides
 		if (inputEvent is InputEventMouseButton mouseButton && mouseButton.Pressed)
 		{
@@ -939,16 +896,49 @@ public partial class SynergyUI : CanvasLayer
 		}
 	}
 
-	private void OnTooltipMouseExited() => CallDeferred(nameof(CheckTooltipPointer));
-
-	private void CheckTooltipPointer()
-	{
-		if (!_tooltipPinned && !IsPointerOverTooltipOrRows())
-		{
-			_unitDetailPinned = false;
-			HideTooltipNow();
-		}
-	}
+    private void OnTooltipMouseExited() => BeginTooltipClose();
+    public void BeginTooltipClose()
+    {
+        _pendingTooltipClose = true;
+        _hoverCloseTimer = 0.14f;
+        SetProcess(true);
+    }
+    public void CancelTooltipClose()
+    {
+        _pendingTooltipClose = false;
+        SetProcess(_unitDetailPanel?.Visible == true && !_unitDetailPinned);
+    }
+    private void PositionUnitDetailNearCursor()
+    {
+        if (_unitDetailPanel == null || !_unitDetailPanel.Visible || !IsInsideTree() || GetViewport() == null) return;
+        var view = GetViewport().GetVisibleRect().Size;
+        var cursor = GetViewport().GetMousePosition();
+        float w = _unitDetailPanel.Size.X;
+        float h = _unitDetailPanel.Size.Y;
+        float x = cursor.X + 16f;
+        if (x + w > view.X - 8f) x = Mathf.Max(8f, cursor.X - w - 16f);
+        float y = Mathf.Clamp(cursor.Y - h * 0.5f, 8f, Mathf.Max(8f, view.Y - h - 8f));
+        _unitDetailPanel.Position = new Vector2(Mathf.Round(x), Mathf.Round(y));
+    }
+    public override void _Process(double delta)
+    {
+        if (_unitDetailPanel?.Visible == true && !_unitDetailPinned) PositionUnitDetailNearCursor();
+        Vector2 pointer = _tooltipPanel.GetGlobalMousePosition();
+        if (_pendingTooltipClose)
+        {
+            if (IsPointerOverTooltipOrRows(pointer)) _pendingTooltipClose = false;
+            else
+            {
+                _hoverCloseTimer -= (float)delta;
+                if (_hoverCloseTimer <= 0f)
+                {
+                    _pendingTooltipClose = false;
+                    if (!_tooltipPinned && !_shopInteractionActive) HideTooltipNow();
+                }
+            }
+        }
+        SetProcess(_pendingTooltipClose || (_unitDetailPanel?.Visible == true && !_unitDetailPinned));
+    }
 
 	private bool IsPointerOverTooltipOrRows(Vector2 pointer = default)
 	{
@@ -957,8 +947,18 @@ public partial class SynergyUI : CanvasLayer
 			pointer = _tooltipPanel.GetGlobalMousePosition();
 		}
 		bool overTooltip = _tooltipPanel.Visible && _tooltipPanel.GetGlobalRect().HasPoint(pointer);
-		bool overUnitDetail = _unitDetailPanel != null && _unitDetailPanel.Visible && _unitDetailPanel.GetGlobalRect().HasPoint(pointer);
-		return overTooltip || overUnitDetail || IsPointerOverRows(pointer);
+		if (overTooltip || IsPointerOverRows(pointer)) return true;
+        static bool InBridge(Rect2 rowRect, Rect2 tipRect, Vector2 point)
+        {
+            float left = Mathf.Min(rowRect.End.X, tipRect.Position.X) - 2f;
+            float right = Mathf.Max(rowRect.End.X, tipRect.Position.X) + 2f;
+            float top = Mathf.Min(rowRect.Position.Y, tipRect.Position.Y) - 4f;
+            float bottom = Mathf.Max(rowRect.End.Y, tipRect.End.Y) + 4f;
+            return new Rect2(left, top, right - left, bottom - top).HasPoint(point);
+        }
+        if (_tooltipPanel.Visible && GodotObject.IsInstanceValid(_hoveredRow) && _hoveredRow.IsVisibleInTree()
+            && InBridge(_hoveredRow.GetGlobalRect(), _tooltipPanel.GetGlobalRect(), pointer)) return true;
+        return false;
 	}
 
 	private bool IsPointerOverRows(Vector2 pointer)
@@ -971,11 +971,23 @@ public partial class SynergyUI : CanvasLayer
 	private void HideTooltipNow()
 	{
 		_hoveredStatus = null;
+        _hoveredRow = null;
+        CancelTooltipClose();
 		_tooltipPinned = false;
 		_unitDetailPinned = false;
 		_tooltipPanel.Visible = false;
 		HideUnitDetail();
 		SyncTooltipInputState();
+	}
+
+	public void SetItemInteraction(bool active)
+	{
+		if (_itemInteractionActive == active) return;
+		_itemInteractionActive = active;
+		if (!active) return;
+		_tooltipPinned = false;
+		_unitDetailPinned = false;
+		HideTooltipNow();
 	}
 }
 
@@ -1008,32 +1020,33 @@ public partial class SynergyRowItem : PanelContainer
 		GuiInput += OnRowGuiInput;
 
 		BuildRow();
+        SyncLayout(LeftSidebarLayout.Compute(ui.GetViewport().GetVisibleRect().Size));
 	}
 
 	private void BuildRow()
 	{
-		// Pill shape matching Image 1: rounded right edge
+		// Compact square row.
 		_rowStyle = new StyleBoxFlat
 		{
 			CornerRadiusTopLeft = 0,
 			CornerRadiusTopRight = 0,
 			CornerRadiusBottomLeft = 0,
 			CornerRadiusBottomRight = 0,
-			ContentMarginLeft = 10,
-			ContentMarginTop = 6,
-			ContentMarginRight = 10,
-			ContentMarginBottom = 6
+			ContentMarginLeft = 5,
+			ContentMarginTop = 3,
+			ContentMarginRight = 5,
+			ContentMarginBottom = 3
 		};
 		AddThemeStyleboxOverride("panel", _rowStyle);
 
 		var hbox = new HBoxContainer();
-		hbox.AddThemeConstantOverride("separation", UiTokens.GetSize(hbox, UiTokens.SpaceSm));
+		hbox.AddThemeConstantOverride("separation", 5);
 		hbox.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
 		hbox.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
 		hbox.Alignment = BoxContainer.AlignmentMode.Begin;
 		AddChild(hbox);
 
-		// Circle Badge Container: fixed 34x34 size independent of RowWidth/RowHeight
+		// Shared sidebar icon baseline.
 		_badgeContainer = new PanelContainer();
 		_badgeContainer.CustomMinimumSize = new Vector2(34, 34);
 		_badgeContainer.CustomMaximumSize = new Vector2(34, 34);
@@ -1042,10 +1055,10 @@ public partial class SynergyRowItem : PanelContainer
 		_badgeContainer.ClipContents = true;
 		_badgeStyle = new StyleBoxFlat
 		{
-			CornerRadiusTopLeft = 999,
-			CornerRadiusTopRight = 999,
-			CornerRadiusBottomLeft = 999,
-			CornerRadiusBottomRight = 999,
+			CornerRadiusTopLeft = 0,
+			CornerRadiusTopRight = 0,
+			CornerRadiusBottomLeft = 0,
+			CornerRadiusBottomRight = 0,
 			ContentMarginLeft = 2,
 			ContentMarginTop = 2,
 			ContentMarginRight = 2,
@@ -1054,7 +1067,7 @@ public partial class SynergyRowItem : PanelContainer
 		_badgeContainer.AddThemeStyleboxOverride("panel", _badgeStyle);
 
 		_iconTexture = new TextureRect();
-		ScaleAdaptiveRenderOptimizer.ApplyToUiIcon(_iconTexture, circularMask: true);
+		ScaleAdaptiveRenderOptimizer.ApplyToUiIcon(_iconTexture, circularMask: false);
 		_iconTexture.ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize;
 		_iconTexture.StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered;
 		_iconTexture.CustomMinimumSize = new Vector2(24, 24);
@@ -1073,7 +1086,7 @@ public partial class SynergyRowItem : PanelContainer
 
 		// Count Label (e.g. "1", "3", "2") - centered vertically, white color
 		_countLabel = new Label();
-		_countLabel.CustomMinimumSize = new Vector2(18, 0);
+		_countLabel.CustomMinimumSize = new Vector2(14, 0);
 		_countLabel.HorizontalAlignment = HorizontalAlignment.Center;
 		_countLabel.VerticalAlignment = VerticalAlignment.Center;
 		_countLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
@@ -1087,7 +1100,7 @@ public partial class SynergyRowItem : PanelContainer
 		textVBox.Alignment = BoxContainer.AlignmentMode.Center;
 		textVBox.AddThemeConstantOverride("separation", 0);
 
-		_nameLabel = new Label();
+		_nameLabel = new Label { TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis, SizeFlagsHorizontal = SizeFlags.ExpandFill };
 		_nameLabel.AddThemeFontSizeOverride("font_size", NameFontSize);
 		_nameLabel.VerticalAlignment = VerticalAlignment.Center;
 		textVBox.AddChild(_nameLabel);
@@ -1104,13 +1117,27 @@ public partial class SynergyRowItem : PanelContainer
 		hbox.AddChild(textVBox);
 	}
 
+    public void SyncLayout(SidebarMetrics m)
+    {
+        float innerWidth = m.SynergyWidth;
+        CustomMinimumSize = CustomMaximumSize = Size = new Vector2(innerWidth, m.SynergyRowHeight);
+        _badgeContainer.CustomMinimumSize = _badgeContainer.CustomMaximumSize = Vector2.One * m.IconSize;
+        _iconTexture.CustomMinimumSize = _iconTexture.CustomMaximumSize = Vector2.One * (m.IconSize - 8f);
+        _iconTexture.TextureFilter = Control.TextureFilterEnum.LinearWithMipmaps;
+        _iconLabel.AddThemeFontSizeOverride("font_size", m.TooltipSmallFontSize);
+        _countLabel.AddThemeFontSizeOverride("font_size", m.SynergyCountFontSize);
+        _nameLabel.AddThemeFontSizeOverride("font_size", m.SynergyNameFontSize);
+        _breakpointsLabel.AddThemeFontSizeOverride("normal_font_size", m.SynergyDetailFontSize);
+        _breakpointsLabel.CustomMinimumSize = Vector2.Zero;
+    }
+
 	public void Bind(SynergyStatus status)
 	{
 		_status = status;
 		var def = status.Definition;
 
 		// Icon / Texture
-		if (!string.IsNullOrEmpty(def.IconPath) && ResourceLoader.Exists(def.IconPath))
+		if (MoeChess.Common.ResourceCache.Exists(def.IconPath))
 		{
 			_iconTexture.Texture = GD.Load<Texture2D>(def.IconPath);
 			_iconTexture.Visible = true;
@@ -1260,20 +1287,22 @@ public partial class SynergyRowItem : PanelContainer
 
 	public void OnHoverEnter()
 	{
+		_ui.CancelTooltipClose();
 		if (_status != null)
 		{
-			var targetPos = new Vector2(GlobalPosition.X + Size.X + 12, GlobalPosition.Y);
-			_ui.ShowTooltip(_status, targetPos);
+			var targetPos = new Vector2(Mathf.Round(GlobalPosition.X + Size.X + 8f), GlobalPosition.Y);
+			_ui.ShowTooltip(_status, targetPos, this);
 		}
 	}
 
 	public void OnHoverExit()
 	{
-		_ui.CallDeferred("CheckTooltipPointer");
+		_ui.BeginTooltipClose();
 	}
 
 	private void OnRowGuiInput(InputEvent inputEvent)
 	{
+		if (ShopUI.Instance?.IsHoldingCard == true) return;
 		if (inputEvent is InputEventMouseButton mouseButton && mouseButton.ButtonIndex == MouseButton.Left && mouseButton.Pressed)
 		{
 			if (_ui._tooltipPinned && _ui.HoveredStatus?.Definition.Id == _status?.Definition.Id)

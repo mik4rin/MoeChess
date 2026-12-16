@@ -252,9 +252,25 @@ public partial class UnitCombatAI : Node
 		CombatEvents.EmitCombatStart(Unit);
 	}
 
-	public void StopCombat(bool preserveVictory = false, bool finishRound = true)
-
+	private bool HasAbilityInstanceChildren()
 	{
+		int count = GetChildCount();
+		for (int i = 0; i < count; i++)
+		{
+			if (GetChild(i) is AbilityInstance) return true;
+		}
+		return false;
+	}
+
+	public void StopCombat(bool preserveVictory = false, bool finishRound = true)
+	{
+		if (!IsCombatActive && !_startedCombat && AIState == CombatAIState.Idle
+			&& CurrentGridCoord.X < 0 && !_isMovingStep && CurrentTarget == null
+			&& CurrentAbilityInstance == null && !HasAbilityInstanceChildren())
+		{
+			return;
+		}
+
 		// Log halt if combat ended while this unit was still active
 		if (IsCombatActive && AIState != CombatAIState.Idle && AIState != CombatAIState.Dead)
 		{
@@ -367,14 +383,13 @@ private void UpdateVisualPresentation(float dt)
 			return;
 		}
 
-		ProcessMovementFrame(dt);
-
-		_decisionTickTimer += dt;
-		if (_decisionTickTimer < CombatTuning.DecisionTickInterval) return;
-
-		float tickDt = _decisionTickTimer;
-		_decisionTickTimer = 0f;
-		RunCombatTick(tickDt);
+		_decisionTickTimer = Mathf.Min(_decisionTickTimer + dt, 0.2f);
+		while (IsCombatActive && _decisionTickTimer >= CombatTuning.DecisionTickInterval)
+		{
+			RunCombatTick(CombatTuning.DecisionTickInterval);
+			_decisionTickTimer -= CombatTuning.DecisionTickInterval;
+		}
+		ProcessMovementFrame(dt, Mathf.Clamp(_decisionTickTimer / CombatTuning.DecisionTickInterval, 0f, 1f));
 	}
 
 	public void RunCombatTick(float dt)

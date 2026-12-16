@@ -62,11 +62,11 @@ namespace MoeChess.Common
 			GameDatabase.Initialize();
 			foreach (var u in UnitRegistry.GetAll())
 			{
-				if (!string.IsNullOrEmpty(u.ScenePath) && ResourceLoader.Exists(u.ScenePath))
+				if (ResourceCache.Exists(u.ScenePath))
 				{
 					coreScenes.Add(u.ScenePath);
 				}
-				if (!string.IsNullOrEmpty(u.IconPath) && ResourceLoader.Exists(u.IconPath))
+				if (ResourceCache.Exists(u.IconPath))
 				{
 					looseResources.Add(u.IconPath);
 				}
@@ -74,7 +74,7 @@ namespace MoeChess.Common
 
 			foreach (var avatar in PlayerAvatarRegistry.GetAll())
 			{
-				if (!string.IsNullOrEmpty(avatar.ScenePath) && ResourceLoader.Exists(avatar.ScenePath))
+				if (ResourceCache.Exists(avatar.ScenePath))
 				{
 					coreScenes.Add(avatar.ScenePath);
 				}
@@ -97,6 +97,7 @@ namespace MoeChess.Common
 			{
 				ScanDirectory(root, path =>
 				{
+					if (path.StartsWith("res://scenes/debug/", StringComparison.OrdinalIgnoreCase)) return;
 					if (!path.EndsWith(".tscn", StringComparison.OrdinalIgnoreCase)) return;
 					if (ExcludedScenes.Contains(path)) return;
 					if (effectScenes.Contains(path)) return; // warmed in the dedicated VFX stage
@@ -206,7 +207,7 @@ namespace MoeChess.Common
 					else
 					{
 						string cleanPath = StripExportSuffix(fullPath);
-						if (!string.IsNullOrEmpty(cleanPath)
+						if (ResourceCache.IsResourcePath(cleanPath)
 							&& !cleanPath.EndsWith(".uid", StringComparison.OrdinalIgnoreCase)
 							&& !cleanPath.EndsWith(".gd", StringComparison.OrdinalIgnoreCase)
 							&& !cleanPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
@@ -239,7 +240,7 @@ namespace MoeChess.Common
 				if (resIdx >= 0)
 				{
 					string depPath = dep.Substring(resIdx);
-					if (!ResourceLoader.Exists(depPath))
+					if (!ResourceCache.Exists(depPath))
 					{
 						return false;
 					}

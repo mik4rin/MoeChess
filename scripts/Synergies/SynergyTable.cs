@@ -219,40 +219,25 @@ public static class SynergyTable
 		RefreshDynamicUnits();
 	}
 
-	public static void RefreshDynamicUnits()
-	{
-		var allUnits = UnitRegistry.GetAll();
+    public static List<UnitData> GetUnitsForSynergy(string synergyId)
+    {
+        EnsureInitialized();
+        string id = NormalizeId(synergyId);
+        if (string.IsNullOrEmpty(id)) return new List<UnitData>();
+        return UnitRegistry.GetAll().Concat(GameDatabase.Units.Values)
+            .Where(unit => unit != null && !string.IsNullOrEmpty(unit.Name) && unit.Cost > 0 && unit.Id != ItemAnvilDefinition.DefinitionId)
+            .DistinctBy(unit => unit.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(unit => (unit.Origins?.Any(tag => NormalizeId(tag) == id) ?? false)
+                || (unit.Traits?.Any(tag => NormalizeId(tag) == id) ?? false))
+            .OrderBy(unit => unit.Cost).ThenBy(unit => unit.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
 
-		// Assign member units to registered synergies by exact ID match
-		foreach (var def in _all)
-		{
-			var matchingUnits = new List<UnitData>();
-			foreach (var unit in allUnits)
-			{
-				if (string.IsNullOrEmpty(unit.Name)) continue;
-				var tags = (def.Type == SynergyType.Origin) ? unit.Origins : unit.Traits;
-				if (tags == null) continue;
-
-				foreach (var tag in tags)
-				{
-					string tagId = NormalizeId(tag);
-					if (string.Equals(tagId, def.Id, StringComparison.OrdinalIgnoreCase))
-					{
-						matchingUnits.Add(unit);
-						break;
-					}
-				}
-			}
-
-			// Sort member units by Cost ascending, then Name ascending (TFT standard)
-			def.Units = matchingUnits
-				.OrderBy(u => u.Cost)
-				.ThenBy(u => u.Name, StringComparer.OrdinalIgnoreCase)
-				.Select(u => u.Name)
-				.Distinct(StringComparer.OrdinalIgnoreCase)
-				.ToArray();
-		}
-	}
+    public static void RefreshDynamicUnits()
+    {
+        EnsureInitialized();
+        foreach (var def in _all)
+            def.Units = GetUnitsForSynergy(def.Id).Select(unit => unit.Name).ToArray();
+    }
 
 	private static void Register(SynergyDefinition def)
 	{
@@ -532,7 +517,7 @@ public static class SynergyTable
 
 		// 10. Mage
 		RegisterSynergy("mage", "Mage", "Trait",
-			"Mages restore {unitBonusStat_value_1} {unitBonusStat_type_1} each second.",
+			"Mages restore {unitBonusStat_value_1} {unitBonusStat_type_1} every 3 seconds.",
 			new[] { 2, 4, 6 }, "MAG",
 			new()
 			{
@@ -540,9 +525,9 @@ public static class SynergyTable
 				{ "unitBonusStat_type_1", "Mana" }
 			},
 			true,
-			"Mages restore 4 Mana each second.",
-			"Mages restore 8 Mana each second.",
-			"Mages restore 15 Mana each second."
+			"Mages restore 4 Mana every 3 seconds.",
+			"Mages restore 8 Mana every 3 seconds.",
+			"Mages restore 15 Mana every 3 seconds."
 		);
 
 		// 11. Bruiser

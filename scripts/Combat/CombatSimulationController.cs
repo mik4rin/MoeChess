@@ -12,6 +12,22 @@ public enum SimulationMode
 // Runs battle simulation modes (Dummy Test and PVP Test).
 public partial class CombatSimulationController : Node
 {
+    public override void _Input(InputEvent @event)
+    {
+        if (LoadingScreen.IsLoading || GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit
+            || DebugSpawnController.Instance?.IsChatOpen == true || MoeChess.UI.PauseMenu.Instance?.IsOpen == true
+            || MoeChess.UI.GraphicsSettingsUI.Instance?.IsOpen == true || IsStageNetworkClient()) return;
+        if (@event is not InputEventKey key || !key.Pressed || key.Echo || key.Keycode != Key.S || !key.CtrlPressed || key.AltPressed) return;
+        if (key.ShiftPressed) SkipOngoingRoundTimer();
+        else
+        {
+            if (MoeChess.Shards.ShardService.Instance is { } service && service.TryTriggerDebugShardSelection(out int num, out var tier))
+                GameChatLog.Log($"[DEBUG] Triggered Shard Selection #{num} ({MoeChess.Shards.ShardCatalog.GetTierDisplayName(tier)}).");
+            else GameChatLog.Log("[DEBUG] Cannot trigger Shard Selection (active offer or 3/3 Shards filled).");
+        }
+        GetViewport()?.SetInputAsHandled();
+    }
+
 	public static CombatSimulationController Instance { get; private set; }
 
 	private CanvasLayer _canvasLayer;
@@ -81,9 +97,7 @@ public partial class CombatSimulationController : Node
 		CombatProjectile.ReleaseShared();
 		UnitReadabilityManager.ReleaseShared();
 		StarGlowShared.Reset();
-		PlasmaImpactEffect.ReleaseShared();
-		SunCrownSphereEffect.ReleaseShared();
-		SFX.ClearPool();
+		VFX.ClearPool();
 		PathLearningDatabase.Instance.SaveDatabase();
 		if (Instance == this) Instance = null;
 		base._ExitTree();
@@ -264,6 +278,7 @@ public partial class CombatSimulationController : Node
 
 		ClearAllDummyUnits();
 
+		UnitDragController.Instance?.CancelDrag();
 		PlayerManager.Instance?.CheckAndDeployBenchUnitsToHexAllPlayers();
 		PlayerManager.Instance?.SyncPlayer1DataFromBoard();
 		PlayerManager.Instance?.TakeAllBoardSnapshots();
@@ -271,7 +286,7 @@ public partial class CombatSimulationController : Node
 		int totalDummiesSpawned = 0;
 		var sceneRoot = GetTree()?.CurrentScene ?? GetParent();
 		var allUnits = new List<UnitBase>();
-		FindUnitsRecursive(sceneRoot, allUnits);
+		UnitBase.FindUnitsInTree(sceneRoot, allUnits);
 
 		if (PlayerManager.Instance != null)
 		{
@@ -480,7 +495,7 @@ public partial class CombatSimulationController : Node
 
 		var sceneRoot = GetTree()?.CurrentScene ?? GetParent();
 		var allUnits = new List<UnitBase>();
-		FindUnitsRecursive(sceneRoot, allUnits);
+		UnitBase.FindUnitsInTree(sceneRoot, allUnits);
 
 		var availableHexes = GetAllFreeHexes(_enemyHexField, allUnits);
 		int currentCount = 0;
@@ -552,7 +567,7 @@ public partial class CombatSimulationController : Node
 
 		var sceneRoot = GetTree()?.CurrentScene ?? GetParent();
 		var allUnits = new List<UnitBase>();
-		FindUnitsRecursive(sceneRoot, allUnits);
+		UnitBase.FindUnitsInTree(sceneRoot, allUnits);
 
 		var availableHexes = GetAllFreeHexes(_playerHexField, allUnits);
 		int currentCount = 0;
@@ -710,31 +725,37 @@ public partial class CombatSimulationController : Node
 		else if (_isCombatPhase)
 		{
 			if (!IsStageLoopActive) _combatTimer -= dt;
-			TryUpdateButtonText();
+			bool ranCombatTick = false;
 
 			// 1. Fixed 30 Hz authoritative simulation ticks
+			const int MaxTicksPerFrame = 2;
 			_combatTickAccumulator += dt;
-			if (_combatTickAccumulator > 0.2f) _combatTickAccumulator = 0.2f;
+			if (_combatTickAccumulator > SimulationTickInterval * MaxTicksPerFrame)
+				_combatTickAccumulator = SimulationTickInterval * MaxTicksPerFrame;
 
-			while (_isCombatPhase && _combatTickAccumulator >= SimulationTickInterval)
+			int ticksThisFrame = 0;
+			while (_isCombatPhase && _combatTickAccumulator >= SimulationTickInterval && ticksThisFrame < MaxTicksPerFrame)
 			{
 				RunDeterministicCombatTick(SimulationTickInterval);
+				ranCombatTick = true;
 				_combatTickAccumulator -= SimulationTickInterval;
+				ticksThisFrame++;
 			}
-			if (IsStageLoopActive)
+			if (ranCombatTick)
 			{
-				RefreshStageStatus();
-				if (!_isCombatPhase) return;
+				TryUpdateButtonText();
+				if (IsStageLoopActive) RefreshStageStatus();
 			}
+			if (!_isCombatPhase) return;
 
 			// 2. Sub-tick visual interpolation at monitor frame rate
 			float interpAlpha = Mathf.Clamp(_combatTickAccumulator / SimulationTickInterval, 0f, 1f);
-			SfxSimulationManager.InterpolationAlpha = interpAlpha;
+			VfxSimulationManager.InterpolationAlpha = interpAlpha;
 			RunUnitMovementFrame(dt, interpAlpha);
 
 			if (!IsStageLoopActive && !isNetworkClient)
 			{
-				if (CheckNaturalCombatEnd() || _combatTimer <= 0f)
+				if ((ranCombatTick && CheckNaturalCombatEnd()) || _combatTimer <= 0f)
 				{
 					EndCombatToPostCombatPhase();
 				}
@@ -796,6 +817,7 @@ public partial class CombatSimulationController : Node
 			if (u != null && GodotObject.IsInstanceValid(u) && !u.IsQueuedForDeletion())
 			{
 				u.StepDeterministicBuffsAndStatuses(dt);
+				if (u.CombatAI.IsCombatActive) u.ItemEffects?.OnTick(dt);
 			}
 		}
 
@@ -810,10 +832,11 @@ public partial class CombatSimulationController : Node
 
 		MoeChess.Combat.Determinism.CombatTickScheduler.Tick(CurrentTick, dt);
 		CombatProjectile.TickAll(CurrentTick);
-		SfxSimulationManager.RunSimulationTick(dt);
+		VfxSimulationManager.RunSimulationTick(dt);
 		SynergyEffects.OnCombatTick(dt);
+		MoeChess.Shards.ShardService.Instance?.OnCombatTick(dt);
 
-		if (CurrentTick % 30 == 0)
+		if (CurrentTick % 30 == 0 && MoeChess.Network.NetworkManager.Instance?.IsConnectedToGame == true)
 		{
 			ulong hash = MoeChess.Combat.Determinism.CombatHash.Compute(CurrentTick, _deterministicUnits);
 			MoeChess.Network.NetworkManager.Instance?.ReportCombatHash(CurrentTick, hash);
@@ -927,6 +950,7 @@ public partial class CombatSimulationController : Node
 
 	private void StartCombatPhase()
 	{
+		UnitDragController.Instance?.CancelDrag();
 		CurrentTick = 0;
 		MoeChess.Combat.Determinism.CombatTickScheduler.ResetForNewCombat();
 		AssignDeterministicNetworkInstanceIds();
@@ -940,7 +964,8 @@ public partial class CombatSimulationController : Node
 			SetStagePhase(MoeChess.Combat.MatchRoundPhase.Combat);
 
 		// Lock traits and origins of all players during combat
-		if (!IsStageLoopActive) SynergyManager.LockCombatSynergies();
+		if (!IsStageLoopActive)
+			SynergyManager.LockCombatSynergies();
 
 		if (PlayerManager.Instance != null && _currentMode == SimulationMode.PvpTest)
 		{
@@ -1020,7 +1045,7 @@ public partial class CombatSimulationController : Node
 			}
 		}
 
-		SFX.FinishCombatSfx(GetTree());
+		VFX.FinishCombatVfx(GetTree());
 
 		if (PlayerManager.Instance != null && _currentMode == SimulationMode.PvpTest)
 		{
@@ -1049,9 +1074,9 @@ public partial class CombatSimulationController : Node
 
 		MoeChess.Combat.Determinism.CombatTickScheduler.Clear();
 		ClearAllDummyUnits();
-		SFX.ClearAll(GetTree());
+		VFX.ClearAll(GetTree());
 		CombatProjectile.ClearAll();
-		PathLearningDatabase.Instance.SaveDatabase();
+		PathLearningDatabase.Instance.SaveDatabaseAsync();
 
 		if (PlayerManager.Instance != null)
 		{
@@ -1087,7 +1112,7 @@ public partial class CombatSimulationController : Node
 
 		MoeChess.Combat.Determinism.CombatTickScheduler.Clear();
 		ClearAllDummyUnits();
-		SFX.ClearAll(GetTree());
+		VFX.ClearAll(GetTree());
 
 		if (PlayerManager.Instance != null)
 		{
@@ -1189,7 +1214,7 @@ public partial class CombatSimulationController : Node
 		_postCombatTimer = 5.0f;
 
 		MoeChess.Combat.Determinism.CombatTickScheduler.Clear();
-		SFX.FinishCombatSfx(GetTree());
+		VFX.FinishCombatVfx(GetTree());
 		SynergyManager.UnlockCombatSynergies();
 
 		if (PlayerManager.Instance != null)
@@ -1210,7 +1235,7 @@ public partial class CombatSimulationController : Node
 		SynergyManager.UnlockCombatSynergies();
 		MoeChess.Combat.Determinism.CombatTickScheduler.Clear();
 		ClearAllDummyUnits();
-		SFX.ClearAll(GetTree());
+		VFX.ClearAll(GetTree());
 		CombatProjectile.ClearAll();
 
 		if (PlayerManager.Instance != null)
@@ -1232,7 +1257,7 @@ public partial class CombatSimulationController : Node
 		SynergyManager.UnlockCombatSynergies();
 		MoeChess.Combat.Determinism.CombatTickScheduler.Clear();
 		ClearAllDummyUnits();
-		SFX.ClearAll(GetTree());
+		VFX.ClearAll(GetTree());
 
 		if (PlayerManager.Instance != null)
 		{
@@ -1244,14 +1269,14 @@ public partial class CombatSimulationController : Node
 	private void EndSimulationCleanup()
 	{
 		var endedMode = _currentMode;
-		SFX.ClearAll(GetTree());
+		VFX.ClearAll(GetTree());
 		CombatProjectile.ClearAll();
 		var sceneRoot = GetTree()?.CurrentScene ?? GetParent();
 		var allUnits = UnitBase.AllUnits;
 		if (allUnits.Count == 0 && sceneRoot != null)
 		{
 			var fallbackList = new List<UnitBase>();
-			FindUnitsRecursive(sceneRoot, fallbackList);
+			UnitBase.FindUnitsInTree(sceneRoot, fallbackList);
 			allUnits = fallbackList;
 		}
 
@@ -1455,7 +1480,7 @@ public partial class CombatSimulationController : Node
 		{
 			var sceneRoot = GetTree()?.CurrentScene ?? GetParent();
 			var fallbackList = new List<UnitBase>();
-			FindUnitsRecursive(sceneRoot, fallbackList);
+			UnitBase.FindUnitsInTree(sceneRoot, fallbackList);
 			allUnits = fallbackList;
 		}
 
@@ -1484,8 +1509,4 @@ public partial class CombatSimulationController : Node
 		}
 	}
 
-	private void FindUnitsRecursive(Node node, List<UnitBase> list)
-	{
-		UnitBase.FindUnitsInTree(node, list);
-	}
 }

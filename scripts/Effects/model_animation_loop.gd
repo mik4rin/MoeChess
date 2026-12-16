@@ -13,7 +13,7 @@ func _ready() -> void:
 		
 		if target_anim != "" and anim_player.has_animation(target_anim):
 			var anim = anim_player.get_animation(target_anim)
-			if anim:
+			if anim and anim.loop_mode != Animation.LOOP_LINEAR:
 				anim.loop_mode = Animation.LOOP_LINEAR
 			anim_player.speed_scale = speed_scale
 			anim_player.play(target_anim)

@@ -108,21 +108,9 @@ public partial class MisakaUnit : ChampionUnit
 
 				var resolvedTargets = new List<UnitBase>();
 				UnitBase primary = ctx.TargetUnit ?? caster.CombatAI?.CurrentTarget;
-				if (primary != null && GodotObject.IsInstanceValid(primary) && !primary.IsDead)
+				if (primary != null && GodotObject.IsInstanceValid(primary) && !primary.IsDead && primary.BoardId == caster.BoardId && caster.IsEnemyTo(primary) && primary.CurrentState == UnitState.OnField && primary.IsInsideTree())
 				{
 					resolvedTargets.Add(primary);
-				}
-
-				if (isStrongestEsper && ctx.AffectedUnits != null)
-				{
-					foreach (var u in ctx.AffectedUnits)
-					{
-						if (resolvedTargets.Count >= targetLimit) break;
-						if (u != null && GodotObject.IsInstanceValid(u) && !u.IsDead && u.CurrentState == UnitState.OnField && u.IsInsideTree() && !resolvedTargets.Contains(u))
-						{
-							resolvedTargets.Add(u);
-						}
-					}
 				}
 
 				if (isStrongestEsper && resolvedTargets.Count < targetLimit)
@@ -167,10 +155,10 @@ public partial class MisakaUnit : ChampionUnit
 				caster.AddTempStat("atk_spd", asDelta, 0f);
 				caster.SwitchVisualModel("res://scenes/units/unit_misaka_shift.tscn", cast: "spell 1");
 				
-				SFX.PlayAtPoint(
+				VFX.PlayAtPoint(
 					caster.GetPosition(), 
 					"lightning_strike",
-					new SfxOptions
+					new VfxOptions
 					{
 						Source = caster,
 						SourceUnit = caster,
@@ -191,7 +179,7 @@ public partial class MisakaUnit : ChampionUnit
 		{
 			champion.FireBeamStrike(
 				target: target,
-				sfx: "lightning_arc_beam",
+				vfx: "lightning_arc_beam",
 				delay: 0f,
 				duration: 0.5f,
 				sourceAttachment: "hand_right",
@@ -211,14 +199,15 @@ public partial class MisakaUnit : ChampionUnit
 		if (hitUnit == null || !GodotObject.IsInstanceValid(hitUnit) || hitUnit.IsDead) return;
 
 		var unitSource = GodotObject.IsInstanceValid(caster) && !caster.IsDead ? caster : null;
+		float dmgMult = unitSource?.Stats?.dmg_multiplier ?? 1f;
 
 		// 1. Apply primary magical damage first
-		hitUnit.TakeDamage(baseDmg, DamageType.Magical, unitSource: unitSource, isCrit: isCrit, damageSource: DamageSource.Ability);
+		hitUnit.TakeDamage(baseDmg * dmgMult, DamageType.Magical, unitSource: unitSource, isCrit: isCrit, damageSource: DamageSource.Ability);
 
 		// 2. Apply bonus true damage after dealing beam's magic damage
 		if (trueDmgRate > 0f)
 		{
-			float trueDmg = baseDmg * trueDmgRate;
+			float trueDmg = baseDmg * dmgMult * trueDmgRate;
 			if (GodotObject.IsInstanceValid(hitUnit) && !hitUnit.IsDead)
 			{
 				hitUnit.TakeDamage(trueDmg, DamageType.TrueDamage, unitSource: unitSource, isCrit: isCrit, damageSource: DamageSource.Ability);
@@ -237,10 +226,10 @@ public partial class MisakaUnit : ChampionUnit
 
 		if (!ctx.IsAttack) return;
 
-		SFX.PlayOnUnit(
+		VFX.PlayOnUnit(
 			ctx.TargetUnit,
 			"hit_lightning",
-			new SfxOptions
+			new VfxOptions
 			{
 				Attachment = "chest",
 				TargetAttachment = "chest",
@@ -278,10 +267,10 @@ public class MisakaDefinition : UnitDefinition
 		range = 4;
 		damage_point_ratio = 0.35f;
 		projectile_speed = 18.0f;
-		sfx_projectile = "lightning_bolt_projectile";
+		vfx_projectile = "lightning_bolt_projectile";
 		attach_source = "chest";
 		attach_target = "chest";
-		scale_sfx = 0.85f;
+		scale_vfx = 0.85f;
 
 		Animations = new UnitAnimations
 		{
@@ -347,12 +336,8 @@ public class MisakaAbility : UnitAbilityDefinition
 		Id = AbilityId;
 		Name = "Level Shift";
 		Description = "Misaka transform into her 6th level form for the rest of the combat.\n\nWhile transformed, Misaka gains {bonusHP_base} + {bonusHP_APbonus} bonus health and {bonusAtkSpd} bonus stacking attack speed. Misaka also shifts her ability into a deadlier one: Blasting an electrical energy dealing {altform_dmgamount} {altform_dmgType}.\n\nBase Health: {bonusHP_perlvl}\nBonus Health: {bonusApHp_perlvl} of Ability Power\nBonus Attack Speed: {bonusAS_perlvl}\nAlternate Form Damage: {altform_dmg} of Ability Power";
-		TargetType = "targeted_aoe";
-		CanCrit = false;
+		RequiresTarget = true;
 		CastTime = 1.25f;
-		IsDamagingAbility = false;
-		DamageType = DamageType.Magical;
-		TargetLimit = 1;
 		Range = 20;
 	}
 }

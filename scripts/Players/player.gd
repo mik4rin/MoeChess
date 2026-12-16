@@ -9,6 +9,11 @@ extends CharacterBody3D
 		model_scale = val
 		_update_dimensions()
 
+@export var model_rotation_degrees: Vector3 = Vector3.ZERO:
+	set(value):
+		model_rotation_degrees = value
+		_apply_model_rotation()
+
 @export_group("Collision Shape")
 # Base capsule radius (scaled by model_scale)
 @export var collision_radius: float = 0.4:
@@ -51,7 +56,11 @@ extends CharacterBody3D
 		controllable = val
 		if is_inside_tree():
 			set_process_unhandled_input(controllable)
-			set_physics_process(controllable and is_moving)
+			if not controllable:
+				stop_movement()
+				velocity = Vector3.ZERO
+			else:
+				set_physics_process(is_moving)
 # Player number index (e.g. 1 for controlling player 1)
 @export var player_number: int = 1
 
@@ -63,6 +72,8 @@ enum AvatarState {
 	DROPPING_UNIT,
 	VICTORY,
 }
+
+const STALLED_FRAME_LIMIT: int = 6
 
 # Current state of Player Avatar
 @export var current_state: AvatarState = AvatarState.IDLE
@@ -87,6 +98,7 @@ var _prev_phys_pos: Vector3 = Vector3.ZERO
 var _curr_phys_pos: Vector3 = Vector3.ZERO
 var _prev_phys_yaw: float = 0.0
 var _curr_phys_yaw: float = 0.0
+var _stalled_frames: int = 0
 
 # Cached StringNames for zero-allocation 100+ FPS animation playback
 var _cached_idle: StringName = &""
@@ -116,11 +128,17 @@ func _ready() -> void:
 		_create_click_marker()
 	if visual_model:
 		_visual_rest_pos = visual_model.position
-		_visual_rest_rot = visual_model.rotation
+		_apply_model_rotation()
 	set_process_unhandled_input(controllable)
 	set_physics_process(false)
 	set_process(false)
 	_setup_animation()
+
+
+func _apply_model_rotation() -> void:
+	if visual_model:
+		visual_model.rotation_degrees = model_rotation_degrees
+		_visual_rest_rot = visual_model.rotation
 
 
 func _update_dimensions() -> void:
@@ -163,9 +181,6 @@ func _is_interacting_with_unit() -> bool:
 	if _cached_drag_ctrl != null:
 		if bool(_cached_drag_ctrl.get("IsDragging")):
 			return true
-		var hovered = _cached_drag_ctrl.get("HoveredUnit")
-		if hovered != null and is_instance_valid(hovered):
-			return true
 	return false
 
 
@@ -175,15 +190,6 @@ func _unhandled_input(event: InputEvent) -> void:
 	var ls := get_tree().current_scene.get_node_or_null("LoadingScreen") if get_tree() and get_tree().current_scene else null
 	if ls != null and is_instance_valid(ls) and ls.visible:
 		return
-
-	# 'S' Key: cannot execute Stop when already in Stopped or Idle state
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_S:
-			if current_state == AvatarState.IDLE or current_state == AvatarState.STOPPED:
-				return
-			stop_movement()
-			get_viewport().set_input_as_handled()
-			return
 
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_RIGHT:
@@ -206,18 +212,13 @@ func _reset_visual_interpolation() -> void:
 
 
 func _halt_movement_preserve_hold() -> void:
-	is_moving = false
 	set_physics_process(false)
 	set_process(false)
 	_reset_visual_interpolation()
 	target_position = global_position if is_inside_tree() else position
 	velocity.x = 0.0
 	velocity.z = 0.0
-	if current_state == AvatarState.IDLE or current_state == AvatarState.STOPPED:
-		return
-	current_state = AvatarState.STOPPED
-	if not is_holding_unit:
-		_on_stopped_moving()
+	_on_stopped_moving()
 
 
 func stop_movement() -> void:
@@ -380,6 +381,9 @@ func _update_move_target_from_screen(screen_pos: Vector2, show_feedback: bool) -
 
 	var ray_origin: Vector3 = camera.project_ray_origin(screen_pos)
 	var ray_normal: Vector3 = camera.project_ray_normal(screen_pos)
+	if _cached_drag_ctrl != null and is_instance_valid(_cached_drag_ctrl) and bool(_cached_drag_ctrl.call("IsUnitUnderPointer", screen_pos)):
+		is_right_mouse_held = false
+		return
 
 	# Current board center from avatar position in 180m overworld grid
 	var board_cx: float = round(global_position.x / 180.0) * 180.0
@@ -414,10 +418,17 @@ func _update_move_target_from_screen(screen_pos: Vector2, show_feedback: bool) -
 			return
 
 		var bounds := _get_current_board_bounds(board_cx, board_cz, null)
-		var snapped = _resolve_outside_walkable_target(plane_hit as Vector3, board_cx, board_cz, bounds[0], bounds[1])
-		if snapped == null:
+		var snapped_pos = _resolve_outside_walkable_target(plane_hit as Vector3, board_cx, board_cz, bounds[0], bounds[1])
+		if snapped_pos == null:
 			return
-		resolved_target = Vector3(snapped.x, maxf(snapped.y, 0.0), snapped.z)
+		resolved_target = Vector3(snapped_pos.x, maxf(snapped_pos.y, 0.0), snapped_pos.z)
+
+	var target_offset := resolved_target - global_position
+	if show_feedback:
+		_play_click_feedback(resolved_target)
+	if Vector2(target_offset.x, target_offset.z).length() <= arrival_threshold:
+		_halt_movement_preserve_hold()
+		return
 
 	target_position = resolved_target
 	var was_moving := is_moving
@@ -431,9 +442,6 @@ func _update_move_target_from_screen(screen_pos: Vector2, show_feedback: bool) -
 	set_process(true)
 	current_state = AvatarState.MOVING
 	_is_playing_stop_anim = false
-
-	if show_feedback:
-		_play_click_feedback(target_position)
 
 
 func _process(_delta: float) -> void:
@@ -452,9 +460,8 @@ func _physics_process(delta: float) -> void:
 	_prev_phys_yaw = rotation.y
 
 	if not controllable:
+		stop_movement()
 		velocity = Vector3.ZERO
-		set_physics_process(false)
-		set_process(false)
 		return
 
 	var current_flat := Vector3(global_position.x, 0.0, global_position.z)
@@ -474,15 +481,8 @@ func _physics_process(delta: float) -> void:
 		velocity.x = 0.0
 		velocity.z = 0.0
 		if is_moving:
-			is_moving = false
-			if is_on_floor() or global_position.y <= 0.02:
-				set_physics_process(false)
-				set_process(false)
-				_reset_visual_interpolation()
 			_on_stopped_moving()
-		elif not _is_playing_stop_anim and not is_holding_unit and (is_on_floor() or global_position.y <= 0.02):
-			current_state = AvatarState.IDLE
-			_play_idle_anim()
+		if is_on_floor() or global_position.y <= 0.02:
 			set_physics_process(false)
 			set_process(false)
 			_reset_visual_interpolation()
@@ -520,11 +520,15 @@ func _physics_process(delta: float) -> void:
 	_curr_phys_pos = global_position
 	_curr_phys_yaw = rotation.y
 
-	# Halt when blocked head-on while keeping held RMB active
-	if is_moving and is_on_wall():
+	# Check actual displacement after resolving walls and ledges.
+	if is_moving:
 		var moved_xz := Vector2(global_position.x - _prev_phys_pos.x, global_position.z - _prev_phys_pos.z).length()
-		if moved_xz < speed * delta * 0.12:
-			_halt_movement_preserve_hold()
+		if moved_xz >= maxf(speed * delta * 0.12, 0.001):
+			_stalled_frames = 0
+		else:
+			_stalled_frames += 1
+			if is_on_wall() or _stalled_frames >= STALLED_FRAME_LIMIT:
+				_halt_movement_preserve_hold()
 
 
 # Smoothly rotates avatar toward target direction
@@ -537,24 +541,47 @@ func turn(target_dir: Vector3, delta: float) -> void:
 
 
 func _on_stopped_moving() -> void:
-	current_state = AvatarState.STOPPED
-	if _cached_walk_stop != &"" and _anim_player and _anim_player.has_animation(_cached_walk_stop):
-		_is_playing_stop_anim = true
-		var anim = _anim_player.get_animation(_cached_walk_stop)
-		if anim and anim.loop_mode != Animation.LOOP_NONE:
-			anim.loop_mode = Animation.LOOP_NONE
-		_anim_player.play(_cached_walk_stop)
-	else:
+	if is_moving or current_state == AvatarState.MOVING:
+		current_state = AvatarState.STOPPED
+	is_moving = false
+	_stalled_frames = 0
+	_stop_walk_animation()
+
+
+func _stop_walk_animation(blend_time: float = 0.15) -> void:
+	var has_player := is_instance_valid(_anim_player)
+	var walking := has_player and _anim_player.is_playing() and _anim_player.current_animation == _cached_walk
+	if not walking and current_state != AvatarState.STOPPED:
+		return
+
+	if is_holding_unit:
 		_is_playing_stop_anim = false
-		if not is_holding_unit:
-			current_state = AvatarState.IDLE
-			_play_idle_anim()
+		current_state = AvatarState.HOLDING_UNIT
+		if walking and not _play_unit_hold_anim(blend_time):
+			_play_idle_anim(blend_time)
+		return
+
+	if has_player and _cached_walk_stop != &"" and _cached_walk_stop != _cached_walk and _anim_player.has_animation(_cached_walk_stop):
+		if _is_playing_stop_anim and _anim_player.is_playing() and _anim_player.current_animation == _cached_walk_stop:
+			return
+		if walking:
+			current_state = AvatarState.STOPPED
+			_is_playing_stop_anim = true
+			var stop_anim = _anim_player.get_animation(_cached_walk_stop)
+			if stop_anim.loop_mode != Animation.LOOP_NONE:
+				stop_anim.loop_mode = Animation.LOOP_NONE
+			_anim_player.play(_cached_walk_stop, blend_time)
+			return
+
+	_is_playing_stop_anim = false
+	current_state = AvatarState.IDLE
+	_play_idle_anim(blend_time)
 
 
 func _on_animation_finished(anim_name: StringName) -> void:
-	if anim_name == _cached_walk_stop or anim_name == &"walk_stop" or anim_name == &"10":
+	if _is_playing_stop_anim and anim_name == _cached_walk_stop:
 		_is_playing_stop_anim = false
-		if not is_holding_unit:
+		if not is_moving and not is_holding_unit:
 			current_state = AvatarState.IDLE
 			_play_idle_anim(0.25)
 	elif anim_name == _cached_unit_drop or anim_name == &"unit_drop" or anim_name == &"2":
@@ -568,12 +595,17 @@ func play_unit_hold() -> void:
 	is_holding_unit = true
 	current_state = AvatarState.HOLDING_UNIT
 	_is_playing_stop_anim = false
-	if not _anim_player or _cached_unit_hold == &"":
-		return
-	var anim = _anim_player.get_animation(_cached_unit_hold)
-	if anim and anim.loop_mode != Animation.LOOP_LINEAR:
-		anim.loop_mode = Animation.LOOP_LINEAR
-	_anim_player.play(_cached_unit_hold, 0.2)
+	_play_unit_hold_anim()
+
+
+func _play_unit_hold_anim(blend_time: float = 0.2) -> bool:
+	if not is_instance_valid(_anim_player) or _cached_unit_hold == &"" or _cached_unit_hold == _cached_walk or not _anim_player.has_animation(_cached_unit_hold):
+		return false
+	var hold_anim = _anim_player.get_animation(_cached_unit_hold)
+	if hold_anim.loop_mode != Animation.LOOP_LINEAR:
+		hold_anim.loop_mode = Animation.LOOP_LINEAR
+	_anim_player.play(_cached_unit_hold, blend_time)
+	return true
 
 
 func play_unit_drop() -> void:
@@ -599,6 +631,7 @@ func play_win() -> void:
 	stop_movement()
 	current_state = AvatarState.VICTORY
 	if _anim_player and _cached_win != &"":
+		_is_playing_stop_anim = false
 		_anim_player.play(_cached_win, 0.2)
 
 
@@ -617,6 +650,8 @@ func _setup_animation() -> void:
 		_anim_player = visual_model.find_child("AnimationPlayer", true, false) as AnimationPlayer
 
 	if _anim_player:
+		if _anim_player.callback_mode_process == AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_PHYSICS:
+			_anim_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
 		if not _anim_player.animation_finished.is_connected(_on_animation_finished):
 			_anim_player.animation_finished.connect(_on_animation_finished)
 
@@ -624,6 +659,8 @@ func _setup_animation() -> void:
 		_cached_idle = _resolve_anim_name(anim_idle, ["stand_normal", "stand 1", "stand", "Stand", "9", "idle"])
 		_cached_walk = _resolve_anim_name(anim_walk, ["walk_normal", "Walk", "walk", "run"])
 		_cached_walk_stop = _resolve_anim_name(anim_walk_stop, ["walk_stop", "10", "stop"])
+		if _cached_walk_stop == _cached_walk or _cached_walk_stop == _cached_idle:
+			_cached_walk_stop = &""
 		_cached_unit_hold = _resolve_anim_name(anim_unit_hold, ["unit_hold", "1", "hold"])
 		_cached_unit_drop = _resolve_anim_name(anim_unit_drop, ["unit_drop", "2", "drop"])
 		_cached_win = _resolve_anim_name(anim_win, ["win", "Stand - 2", "victory"])
@@ -635,7 +672,14 @@ func _setup_animation() -> void:
 
 
 func _play_idle_anim(blend_time: float = 0.25) -> void:
-	if not _anim_player or _cached_idle == &"":
+	if not is_instance_valid(_anim_player):
+		return
+	if _cached_idle == &"" or _cached_idle == _cached_walk or not _anim_player.has_animation(_cached_idle):
+		if _anim_player.is_playing() and _anim_player.current_animation == _cached_walk:
+			_anim_player.stop()
+			var auxiliary := find_child("WarcraftAnimationPlayer", true, false) as AnimationPlayer
+			if auxiliary and auxiliary.current_animation == _cached_walk:
+				auxiliary.stop()
 		return
 	if _anim_player.current_animation != _cached_idle or not _anim_player.is_playing():
 		var anim = _anim_player.get_animation(_cached_idle)
@@ -664,12 +708,15 @@ func _find_animation(candidates: Array[String]) -> String:
 		if _anim_player.has_animation(c):
 			return c
 	var anim_list = _anim_player.get_animation_list()
-	for c in candidates:
-		var c_norm = c.to_lower().replace(" ", "").replace("-", "").replace("_", "")
-		for a in anim_list:
-			var a_norm = str(a).to_lower().replace(" ", "").replace("-", "").replace("_", "")
-			if a_norm == c_norm or a_norm.begins_with(c_norm) or c_norm.begins_with(a_norm):
-				return str(a)
+	for allow_prefix in [false, true]:
+		for c in candidates:
+			var c_norm := c.to_lower().replace(" ", "").replace("-", "").replace("_", "")
+			if c_norm.is_empty():
+				continue
+			for a in anim_list:
+				var a_norm := a.to_lower().replace(" ", "").replace("-", "").replace("_", "")
+				if a_norm == c_norm or (allow_prefix and a_norm.begins_with(c_norm)):
+					return a
 	return ""
 
 

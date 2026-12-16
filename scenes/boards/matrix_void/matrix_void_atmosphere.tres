@@ -1,12 +1,12 @@
-[gd_resource type="Environment" load_steps=3 format=3]
+[gd_resource type="Environment" format=3 uid="uid://dk2qe3o8s8m18"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_void"]
 sky_top_color = Color(0.005, 0.012, 0.008, 1)
-sky_horizon_color = Color(0.012, 0.036, 0.020, 1)
+sky_horizon_color = Color(0.012, 0.036, 0.02, 1)
 sky_curve = 0.24
 ground_bottom_color = Color(0.004, 0.009, 0.006, 1)
-ground_horizon_color = Color(0.010, 0.030, 0.018, 1)
-ground_curve = 0.20
+ground_horizon_color = Color(0.01, 0.03, 0.018, 1)
+ground_curve = 0.2
 sun_angle_max = 10.0
 
 [sub_resource type="Sky" id="Sky_void"]
@@ -19,13 +19,11 @@ ambient_light_source = 2
 ambient_light_color = Color(0.58, 0.66, 0.61, 1)
 ambient_light_energy = 0.42
 reflected_light_source = 1
-tonemap_mode = 0
 glow_enabled = true
 glow_intensity = 0.24
 glow_strength = 0.65
 glow_bloom = 0.03
-glow_blend_mode = 1
-glow_hdr_threshold = 1.40
+glow_hdr_threshold = 1.4
 fog_enabled = true
 fog_mode = 1
 fog_light_color = Color(0.008, 0.026, 0.014, 1)
@@ -33,6 +31,5 @@ fog_density = 0.005
 fog_depth_begin = 52.0
 fog_depth_end = 108.0
 adjustment_enabled = true
-adjustment_brightness = 1.0
 adjustment_contrast = 1.04
 adjustment_saturation = 1.06

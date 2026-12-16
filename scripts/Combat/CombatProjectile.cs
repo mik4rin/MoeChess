@@ -4,6 +4,7 @@ using Godot;
 
 public partial class CombatProjectile : Node3D
 {
+	private static readonly StringName FlyOnReadyKey = "fly_on_ready", AutostartKey = "autostart", MotionSpeedKey = "speed", VelocityKey = "velocity", TravelSpeedKey = "travel_speed", FlyingKey = "_flying";
 	// CONFIGURABLE TUNING PROPERTIES
 	public static float DefaultSpeed { get; set; } = CombatTuning.DefaultProjectileSpeed;
 	public static float DefaultRadius { get; set; } = 0.16f;
@@ -55,13 +56,18 @@ public partial class CombatProjectile : Node3D
 	public const float MaxLifetime = 5.0f;
 	public Action<CombatProjectile, UnitBase> OnImpactCallback { get; set; }
 
-	private static readonly List<CombatProjectile> _activeProjectiles = new();
+	private static readonly OrderedActiveSet<CombatProjectile> _activeProjectiles = new();
 	private static readonly List<CombatProjectile> _tickBuffer = new(64);
+	private static readonly Dictionary<string, Stack<CombatProjectile>> _projectilePool = new(StringComparer.OrdinalIgnoreCase);
 	private long _spawnTick = 0;
 	private long _impactTick = 0;
 	private bool _damageApplied = false;
 	private Vector3 _spawnWorldPos;
 	private bool _visualInitialized = false;
+	private bool _visualNeedsRestart = false;
+	private string _poolKey = "";
+	private bool _isPooled = false;
+	private Node3D _visualRoot;
 	public PovVisibilityTier CurrentPovTier { get; private set; } = PovVisibilityTier.Full;
 
 	public int ResolveBoardId()
@@ -85,15 +91,28 @@ public partial class CombatProjectile : Node3D
 			return;
 		}
 
-		if (!_visualInitialized)
+		if (!_visualInitialized || _visualNeedsRestart)
 		{
-			EnsureVisualInitialized();
-			// Snap cleanly along deterministic flight progress when scouted mid-flight
+			if (!_visualInitialized)
+			{
+				EnsureVisualInitialized();
+			}
 			long totalTicks = Math.Max(1, _impactTick - _spawnTick);
 			float frac = Mathf.Clamp((float)(CombatSimulationController.CurrentTick - _spawnTick) / totalTicks, 0f, 1f);
 			if (IsInsideTree())
 			{
 				GlobalPosition = _spawnWorldPos.Lerp(_lastTargetPos, frac);
+				Vector3 toTarget = _lastTargetPos - GlobalPosition;
+				if (toTarget.LengthSquared() > 0.0001f)
+				{
+					Vector3 dir = toTarget.Normalized();
+					Vector3 up = Mathf.Abs(dir.Dot(Vector3.Up)) > 0.99f ? Vector3.Forward : Vector3.Up;
+					GlobalBasis = Basis.LookingAt(dir, up);
+				}
+			}
+			if (_visualNeedsRestart)
+			{
+				RefreshPooledVisual();
 			}
 		}
 		Visible = !_hasImpacted;
@@ -114,8 +133,7 @@ public partial class CombatProjectile : Node3D
 
 	public static void TickAll(long currentTick)
 	{
-		_tickBuffer.Clear();
-		_tickBuffer.AddRange(_activeProjectiles);
+		_activeProjectiles.CopyTo(_tickBuffer);
 		try
 		{
 			for (int i = 0; i < _tickBuffer.Count; i++)
@@ -139,9 +157,7 @@ public partial class CombatProjectile : Node3D
 					_activeProjectiles.Remove(p);
 					if (GodotObject.IsInstanceValid(p) && !p.IsQueuedForDeletion())
 					{
-						p.Visible = false;
-						p.SetProcess(false);
-						p.QueueFree();
+						ReleaseToPool(p);
 					}
 				}
 			}
@@ -157,6 +173,8 @@ public partial class CombatProjectile : Node3D
 	private static ShaderMaterial _sharedOrbMaterial;
 	private static ArrayMesh _sharedTrailMesh;
 	private static ShaderMaterial _sharedTrailMaterial;
+	private static readonly Dictionary<uint, ShaderMaterial> _orbMaterialCache = new();
+	private static readonly Dictionary<uint, ShaderMaterial> _trailMaterialCache = new();
 
 	internal static ArrayMesh GetSharedTrailRibbonMesh()
 	{
@@ -193,6 +211,10 @@ public partial class CombatProjectile : Node3D
 
 	internal static ShaderMaterial CreateContrastOrbMaterial(Color tint)
 	{
+		uint key = tint.ToRgba32();
+		if (_orbMaterialCache.TryGetValue(key, out var cached) && cached != null && GodotObject.IsInstanceValid(cached))
+			return cached;
+
 		var sh = ResourceLoader.Load<Shader>("res://shaders/projectile_contrast_orb.gdshader");
 		var mat = new ShaderMaterial { Shader = sh };
 		Color core = tint.Lerp(Colors.White, 0.55f);
@@ -200,11 +222,16 @@ public partial class CombatProjectile : Node3D
 		mat.SetShaderParameter("core_color", core);
 		mat.SetShaderParameter("mid_color", tint);
 		mat.SetShaderParameter("rim_color", rim);
+		_orbMaterialCache[key] = mat;
 		return mat;
 	}
 
 	internal static ShaderMaterial CreateContrastTrailMaterial(Color tint)
 	{
+		uint key = tint.ToRgba32();
+		if (_trailMaterialCache.TryGetValue(key, out var cached) && cached != null && GodotObject.IsInstanceValid(cached))
+			return cached;
+
 		var sh = ResourceLoader.Load<Shader>("res://shaders/projectile_trail_ribbon.gdshader");
 		var mat = new ShaderMaterial { Shader = sh };
 		Color core = tint.Lerp(Colors.White, 0.40f);
@@ -212,30 +239,162 @@ public partial class CombatProjectile : Node3D
 		mat.SetShaderParameter("core_color", core);
 		mat.SetShaderParameter("sheath_color", sheath);
 		mat.SetShaderParameter("opacity", 0.86f);
+		_trailMaterialCache[key] = mat;
 		return mat;
+	}
+
+	private static void StopVisualParticlesRecursive(Node node)
+	{
+		if (node == null || !GodotObject.IsInstanceValid(node)) return;
+		if (node is GpuParticles3D gpu) gpu.Emitting = false;
+		else if (node is CpuParticles3D cpu) cpu.Emitting = false;
+		else if (node is AnimationPlayer anim) anim.Stop();
+		if (node.HasMethod("clear_for_pool")) node.Call("clear_for_pool");
+
+		int count = node.GetChildCount();
+		for (int i = 0; i < count; i++) StopVisualParticlesRecursive(node.GetChild(i));
+	}
+
+	private static void RestartVisualParticlesRecursive(Node node)
+	{
+		if (node == null || !GodotObject.IsInstanceValid(node)) return;
+		if (node is GpuParticles3D gpu)
+		{
+			gpu.Emitting = true;
+			gpu.Restart();
+		}
+		else if (node is CpuParticles3D cpu)
+		{
+			cpu.Emitting = true;
+			cpu.Restart();
+		}
+		else if (node is AnimationPlayer anim)
+		{
+			string animName = anim.AssignedAnimation;
+			if (string.IsNullOrEmpty(animName))
+			{
+				string[] names = anim.GetAnimationList();
+				for (int i = 0; i < names.Length; i++)
+				{
+					if (!string.Equals(names[i], "RESET", StringComparison.OrdinalIgnoreCase))
+					{
+						animName = names[i];
+						break;
+					}
+				}
+			}
+			if (!string.IsNullOrEmpty(animName))
+			{
+				anim.Stop();
+				anim.Play(animName);
+			}
+		}
+		else if (node.HasMethod("restart"))
+		{
+			node.Call("restart");
+		}
+
+		int count = node.GetChildCount();
+		for (int i = 0; i < count; i++) RestartVisualParticlesRecursive(node.GetChild(i));
+	}
+
+	private void RefreshPooledVisual()
+	{
+		_visualNeedsRestart = false;
+		if (_visualRoot == null || !GodotObject.IsInstanceValid(_visualRoot)) return;
+		Vector3 s = (_source?.Stats?.scale_vfx > 0.001f) ? Vector3.One * _source.Stats.scale_vfx : Vector3.One;
+		_visualRoot.Scale = s;
+		RestartVisualParticlesRecursive(_visualRoot);
+	}
+
+	private static void ReleaseToPool(CombatProjectile p)
+	{
+		if (p == null || !GodotObject.IsInstanceValid(p) || p.IsQueuedForDeletion()) return;
+		if (p._isPooled) return;
+
+		if (!OptimizationConfig.Enabled)
+		{
+			p.Visible = false;
+			p.SetProcess(false);
+			p.QueueFree();
+			return;
+		}
+
+		string key = p._poolKey ?? "";
+		if (!_projectilePool.TryGetValue(key, out var stack))
+		{
+			stack = new Stack<CombatProjectile>();
+			_projectilePool[key] = stack;
+		}
+		if (stack.Count >= 32)
+		{
+			p.Visible = false;
+			p.SetProcess(false);
+			if (p.IsInGroup("active_vfx")) p.RemoveFromGroup("active_vfx");
+			p.OnImpactCallback = null;
+			p._source = null;
+			p._target = null;
+			if (p.IsInsideTree()) p.QueueFree();
+			else p.Free();
+			return;
+		}
+
+		p._isPooled = true;
+		p.Visible = false;
+		p.SetProcess(false);
+		if (p.IsInGroup("active_vfx")) p.RemoveFromGroup("active_vfx");
+		p.OnImpactCallback = null;
+		p._source = null;
+		p._target = null;
+
+		StopVisualParticlesRecursive(p._visualRoot);
+		p.GetParent()?.RemoveChild(p);
+		stack.Push(p);
 	}
 
 	// Releases shared Godot resources for clean .NET assembly reload.
 	public static void ClearAll()
 	{
-		for (int i = 0; i < _activeProjectiles.Count; i++)
+		_activeProjectiles.CopyTo(_tickBuffer);
+		for (int i = 0; i < _tickBuffer.Count; i++)
 		{
-			var p = _activeProjectiles[i];
+			var p = _tickBuffer[i];
 			if (p != null && GodotObject.IsInstanceValid(p))
 			{
-				p.QueueFree();
+				ReleaseToPool(p);
 			}
 		}
+		_tickBuffer.Clear();
 		_activeProjectiles.Clear();
+	}
+
+	public static void ClearPool()
+	{
+		foreach (var stack in _projectilePool.Values)
+		{
+			while (stack.Count > 0)
+			{
+				var p = stack.Pop();
+				if (p != null && GodotObject.IsInstanceValid(p) && !p.IsQueuedForDeletion())
+				{
+					if (p.IsInsideTree()) p.QueueFree();
+					else p.Free();
+				}
+			}
+		}
+		_projectilePool.Clear();
 	}
 
 	public static void ReleaseShared()
 	{
 		ClearAll();
+		ClearPool();
 		_sharedSphere = null;
 		_sharedOrbMaterial = null;
 		_sharedTrailMesh = null;
 		_sharedTrailMaterial = null;
+		_orbMaterialCache.Clear();
+		_trailMaterialCache.Clear();
 	}
 
 	public static CombatProjectile Create(UnitBase source, UnitBase target, float damage, bool isCrit, DamageType damageType = DamageType.Physical, float speed = -1f)
@@ -248,17 +407,28 @@ public partial class CombatProjectile : Node3D
 			? source.Stats.attach_target
 			: "chest";
 
-		var proj = new CombatProjectile
+		string vfxKey = source?.Stats?.vfx_projectile ?? "";
+		string poolKey = !string.IsNullOrWhiteSpace(vfxKey) && VFX.TryResolveCustomScene(vfxKey, out string resolvedPath) ? resolvedPath : "";
+
+		CombatProjectile proj = null;
+		bool fromPool = false;
+		if (OptimizationConfig.Enabled && _projectilePool.TryGetValue(poolKey, out var stack))
 		{
-			_source = source,
-			_target = target,
-			_damage = damage,
-			_isCrit = isCrit,
-			_damageType = damageType,
-			_speed = actualSpeed,
-			_sourceAttachment = srcAttach,
-			_targetAttachment = tgtAttach
-		};
+			while (stack.Count > 0)
+			{
+				var candidate = stack.Pop();
+				if (candidate != null && GodotObject.IsInstanceValid(candidate) && !candidate.IsQueuedForDeletion())
+				{
+					proj = candidate;
+					fromPool = true;
+					break;
+				}
+			}
+		}
+		if (proj == null)
+		{
+			proj = new CombatProjectile { _poolKey = poolKey };
+		}
 
 		int projBoardId = source?.BoardId > 0 ? source.BoardId : (target?.BoardId > 0 ? target.BoardId : 1);
 		bool isBoardViewed = PovRenderOptimizer.IsBoardViewed(projBoardId);
@@ -279,8 +449,32 @@ public partial class CombatProjectile : Node3D
 			? target.GetAttachmentWorldPosition(tgtAttach)
 			: logicalEnd + Vector3.Up * 1.0f;
 
+		long spawnTick = CombatSimulationController.CurrentTick;
+		float initialDist = (logicalEnd - logicalStart).Length();
+		int travelTicks = Math.Max(2, (int)Math.Round((initialDist / actualSpeed) * CombatTuning.SimulationTickRate));
+
+		proj._poolKey = poolKey;
+		proj._source = source;
+		proj._target = target;
+		proj._damage = damage;
+		proj._isCrit = isCrit;
+		proj._damageType = damageType;
+		proj._speed = actualSpeed;
+		proj._sourceAttachment = srcAttach;
+		proj._targetAttachment = tgtAttach;
 		proj._lastTargetPos = targetPos;
 		proj._spawnWorldPos = spawnPos;
+		proj._spawnTick = spawnTick;
+		proj._impactTick = spawnTick + travelTicks;
+		proj._initialDist = initialDist;
+		proj._age = 0f;
+		proj._hasAttemptedRetarget = false;
+		proj._hasImpacted = false;
+		proj._damageApplied = false;
+		proj.OnImpactCallback = null;
+		proj._isPooled = false;
+		proj._visualNeedsRestart = fromPool && proj._visualInitialized;
+		proj.CurrentPovTier = PovVisibilityTier.Full;
 
 		Node parent = source?.GetParent() ?? target?.GetParent();
 		proj.Visible = false;
@@ -291,6 +485,21 @@ public partial class CombatProjectile : Node3D
 		else
 		{
 			proj.Position = spawnPos;
+		}
+		Vector3 initToTarget = targetPos - spawnPos;
+		if (initToTarget.LengthSquared() > 0.0001f)
+		{
+			Vector3 dir = initToTarget.Normalized();
+			Vector3 up = Mathf.Abs(dir.Dot(Vector3.Up)) > 0.99f ? Vector3.Forward : Vector3.Up;
+			Basis worldBasis = Basis.LookingAt(dir, up);
+			proj.Basis = (parent is Node3D parent3d && parent3d.IsInsideTree())
+				? parent3d.GlobalBasis.Inverse() * worldBasis
+				: worldBasis;
+		}
+
+		if (fromPool)
+		{
+			proj.RequestReady();
 		}
 
 		if (parent != null && GodotObject.IsInstanceValid(parent) && parent.IsInsideTree())
@@ -314,21 +523,15 @@ public partial class CombatProjectile : Node3D
 			}
 		}
 		proj.Visible = isBoardViewed;
-
-		proj._spawnTick = CombatSimulationController.CurrentTick;
-		float initialDist = (logicalEnd - logicalStart).Length();
-		proj._initialDist = initialDist;
-		int travelTicks = Math.Max(2, (int)Math.Round((initialDist / actualSpeed) * CombatTuning.SimulationTickRate));
-		proj._impactTick = proj._spawnTick + travelTicks;
 		_activeProjectiles.Add(proj);
 
-		if (isBoardViewed && source != null && !string.IsNullOrEmpty(source.Stats?.sfx_attack))
+		if (isBoardViewed && source != null && !string.IsNullOrEmpty(source.Stats?.vfx_attack))
 		{
-			Vector3 s = (source.Stats.scale_sfx > 0.001f) ? Vector3.One * source.Stats.scale_sfx : Vector3.One;
-			SFX.SpawnSfx(new SfxOptions
+			Vector3 s = (source.Stats.scale_vfx > 0.001f) ? Vector3.One * source.Stats.scale_vfx : Vector3.One;
+			VFX.SpawnVfx(new VfxOptions
 			{
-				Route = SfxRoute.Unit,
-				Sfx = source.Stats.sfx_attack,
+				Route = VfxRoute.Unit,
+				Vfx = source.Stats.vfx_attack,
 				Source = source,
 				Target = target,
 				Attachment = srcAttach,
@@ -344,7 +547,7 @@ public partial class CombatProjectile : Node3D
 
 	public override void _Ready()
 	{
-		AddToGroup("active_sfx");
+		AddToGroup("active_vfx");
 		if (_initialDist <= 0.001f)
 		{
 			_initialDist = (_lastTargetPos - (IsInsideTree() ? GlobalPosition : Position)).Length();
@@ -366,19 +569,22 @@ public partial class CombatProjectile : Node3D
 	{
 		if (_visualInitialized) return;
 		_visualInitialized = true;
+		_visualNeedsRestart = false;
 
-		string sfx = _source?.Stats?.sfx_projectile;
+		string vfx = _source?.Stats?.vfx_projectile;
 		Node3D customVisual = null;
-		if (!string.IsNullOrWhiteSpace(sfx))
+		if (!string.IsNullOrWhiteSpace(vfx))
 		{
-			if (SFX.TryResolveCustomScene(sfx, out string scenePath))
+			if (VFX.TryResolveCustomScene(vfx, out string scenePath))
 			{
-				var scene = ResourceLoader.Load<PackedScene>(scenePath);
+				var scene = VFX.LoadCachedScene(scenePath);
 				customVisual = scene?.Instantiate<Node3D>();
 			}
 		}
 
-		Vector3 s = (_source?.Stats?.scale_sfx > 0.001f) ? Vector3.One * _source.Stats.scale_sfx : Vector3.One;
+		Vector3 s = (_source?.Stats?.scale_vfx > 0.001f) ? Vector3.One * _source.Stats.scale_vfx : Vector3.One;
+		_visualRoot = new Node3D { Name = "VisualContainer", Scale = s };
+		AddChild(_visualRoot);
 
 		if (customVisual != null)
 		{
@@ -388,50 +594,50 @@ public partial class CombatProjectile : Node3D
 				spEff.NoDuration = true;
 				spEff.AutoFreeOnEnd = false;
 			}
-			if (s != Vector3.One)
-			{
-				customVisual.Scale = s;
-			}
-			AddChild(customVisual);
+			_visualRoot.AddChild(customVisual);
 			DisableIndependentMotion(customVisual);
 		}
 		else
 		{
-			if (_sharedSphere == null)
-			{
-				_sharedSphere = new SphereMesh
-				{
-					Radius = DefaultRadius * 1.15f,
-					Height = DefaultHeight * 1.15f,
-					RadialSegments = 14,
-					Rings = 8
-				};
-			}
-			_sharedOrbMaterial ??= CreateContrastOrbMaterial(DefaultColor);
-			_sharedTrailMaterial ??= CreateContrastTrailMaterial(DefaultColor);
-
-			var meshInst = new MeshInstance3D
-			{
-				Mesh = _sharedSphere,
-				MaterialOverride = _sharedOrbMaterial,
-				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-			};
-			var trailInst = new MeshInstance3D
-			{
-				Name = "MotionTrail",
-				Mesh = GetSharedTrailRibbonMesh(),
-				MaterialOverride = _sharedTrailMaterial,
-				CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
-			};
-			if (s != Vector3.One)
-			{
-				meshInst.Scale = s;
-				trailInst.Scale = s;
-			}
-			AddChild(meshInst);
-			AddChild(trailInst);
+			BuildDefaultVisual(_visualRoot, Vector3.One);
 		}
+	}
 
+	internal static void BuildDefaultVisual(Node3D parent, Vector3 scale)
+	{
+		if (_sharedSphere == null)
+		{
+			_sharedSphere = new SphereMesh
+			{
+				Radius = DefaultRadius * 1.15f,
+				Height = DefaultHeight * 1.15f,
+				RadialSegments = 14,
+				Rings = 8
+			};
+		}
+		_sharedOrbMaterial ??= CreateContrastOrbMaterial(DefaultColor);
+		_sharedTrailMaterial ??= CreateContrastTrailMaterial(DefaultColor);
+
+		var meshInst = new MeshInstance3D
+		{
+			Mesh = _sharedSphere,
+			MaterialOverride = _sharedOrbMaterial,
+			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+		};
+		var trailInst = new MeshInstance3D
+		{
+			Name = "MotionTrail",
+			Mesh = GetSharedTrailRibbonMesh(),
+			MaterialOverride = _sharedTrailMaterial,
+			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
+		};
+		if (scale != Vector3.One)
+		{
+			meshInst.Scale = scale;
+			trailInst.Scale = scale;
+		}
+		parent.AddChild(meshInst);
+		parent.AddChild(trailInst);
 	}
 
 	public void Retarget(UnitBase newTarget)
@@ -447,13 +653,13 @@ public partial class CombatProjectile : Node3D
 	{
 		if (_hasImpacted)
 		{
-			SetProcess(false);
-			QueueFree();
+			_activeProjectiles.Remove(this);
+			ReleaseToPool(this);
 			return;
 		}
 
 		// In deterministic sim, _Process only interpolates visuals.
-		bool deterministicSim = SfxSimulationManager.IsSimulationActive;
+		bool deterministicSim = VfxSimulationManager.IsSimulationActive;
 
 		if (CurrentPovTier == PovVisibilityTier.Culled)
 		{
@@ -480,7 +686,7 @@ public partial class CombatProjectile : Node3D
 		if (deterministicSim)
 		{
 			long totalTicks = Math.Max(1, _impactTick - _spawnTick);
-			float progress = Mathf.Clamp(((CombatSimulationController.CurrentTick - _spawnTick) + SfxSimulationManager.InterpolationAlpha) / totalTicks, 0f, 1f);
+			float progress = Mathf.Clamp(((CombatSimulationController.CurrentTick - _spawnTick) + VfxSimulationManager.InterpolationAlpha) / totalTicks, 0f, 1f);
 			Vector3 nextPos = _spawnWorldPos.Lerp(_lastTargetPos, progress);
 			Vector3 toTarget = _lastTargetPos - nextPos;
 			if (IsInsideTree())
@@ -544,28 +750,27 @@ public partial class CombatProjectile : Node3D
 
 	private static void DisableIndependentMotion(Node node)
 	{
+		SpecialEffect.ConfigureParticleCadence(node);
 		if (node == null || !GodotObject.IsInstanceValid(node)) return;
 
-		if (node.Get("fly_on_ready").VariantType != Variant.Type.Nil)
-			node.Set("fly_on_ready", false);
-		if (node.Get("autostart").VariantType != Variant.Type.Nil)
-			node.Set("autostart", false);
-		if (node.Get("speed").VariantType != Variant.Type.Nil)
-			node.Set("speed", 0f);
-		if (node.Get("velocity").VariantType != Variant.Type.Nil)
-			node.Set("velocity", Vector3.Zero);
-		if (node.Get("travel_speed").VariantType != Variant.Type.Nil)
-			node.Set("travel_speed", 0f);
-		if (node.Get("_flying").VariantType != Variant.Type.Nil)
-			node.Set("_flying", false);
+		if (node.Get(FlyOnReadyKey).VariantType != Variant.Type.Nil)
+			node.Set(FlyOnReadyKey, false);
+		if (node.Get(AutostartKey).VariantType != Variant.Type.Nil)
+			node.Set(AutostartKey, false);
+		if (node.Get(MotionSpeedKey).VariantType != Variant.Type.Nil)
+			node.Set(MotionSpeedKey, 0f);
+		if (node.Get(VelocityKey).VariantType != Variant.Type.Nil)
+			node.Set(VelocityKey, Vector3.Zero);
+		if (node.Get(TravelSpeedKey).VariantType != Variant.Type.Nil)
+			node.Set(TravelSpeedKey, 0f);
+		if (node.Get(FlyingKey).VariantType != Variant.Type.Nil)
+			node.Set(FlyingKey, false);
 
 		if (node is Node3D n3d && n3d.TopLevel)
 			n3d.TopLevel = false;
 
-		foreach (Node child in node.GetChildren())
-		{
-			DisableIndependentMotion(child);
-		}
+		int childCount = node.GetChildCount();
+		for (int i = 0; i < childCount; i++) DisableIndependentMotion(node.GetChild(i));
 	}
 
 	private void ApplyImpactDamage()
@@ -578,17 +783,16 @@ public partial class CombatProjectile : Node3D
 		if (targetValid)
 		{
 			float dealt = _target.TakeDamage(_damage, _damageType, _source, _isCrit, DamageSource.Attack);
-			_target.HealthBar3D?.UpdateBars();
-			if (isViewed && _source != null && !string.IsNullOrEmpty(_source.Stats.sfx_hit))
+			if (isViewed && _source != null && !string.IsNullOrEmpty(_source.Stats.vfx_hit))
 			{
 				string hitAttachment = !string.IsNullOrWhiteSpace(_source.Stats.attach_target)
 					? _source.Stats.attach_target
 					: _targetAttachment;
-				Vector3 hitScale = (_source.Stats.scale_sfx > 0.001f) ? Vector3.One * _source.Stats.scale_sfx : Vector3.One;
-				SFX.SpawnSfx(new SfxOptions
+				Vector3 hitScale = (_source.Stats.scale_vfx > 0.001f) ? Vector3.One * _source.Stats.scale_vfx : Vector3.One;
+				VFX.SpawnVfx(new VfxOptions
 				{
-					Route = SfxRoute.Impact,
-					Sfx = _source.Stats.sfx_hit,
+					Route = VfxRoute.Impact,
+					Vfx = _source.Stats.vfx_hit,
 					Source = _source,
 					Target = _target,
 					TargetAttachment = hitAttachment,
@@ -605,12 +809,12 @@ public partial class CombatProjectile : Node3D
 				_source.HealthBar3D?.UpdateBars();
 			}
 		}
-		else if (isViewed && _source != null && !string.IsNullOrEmpty(_source.Stats.sfx_hit))
+		else if (isViewed && _source != null && !string.IsNullOrEmpty(_source.Stats.vfx_hit))
 		{
-			Vector3 hitScale = (_source.Stats.scale_sfx > 0.001f) ? Vector3.One * _source.Stats.scale_sfx : Vector3.One;
-			SFX.PlayAtPoint(_lastTargetPos, _source.Stats.sfx_hit, 0.4f, new SfxOptions
+			Vector3 hitScale = (_source.Stats.scale_vfx > 0.001f) ? Vector3.One * _source.Stats.scale_vfx : Vector3.One;
+			VFX.PlayAtPoint(_lastTargetPos, _source.Stats.vfx_hit, 0.4f, new VfxOptions
 			{
-				Route = SfxRoute.Impact,
+				Route = VfxRoute.Impact,
 				Parent = GetParent(),
 				Scale = hitScale
 			});
@@ -624,8 +828,8 @@ public partial class CombatProjectile : Node3D
 		if (_hasImpacted) return;
 		_hasImpacted = true;
 		ApplyImpactDamage();
-		Visible = false;
-		QueueFree();
+		_activeProjectiles.Remove(this);
+		ReleaseToPool(this);
 	}
 
 	// Bouncing / chain missile API

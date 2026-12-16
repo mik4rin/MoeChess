@@ -1,6 +1,6 @@
 using Godot;
 
-// Standalone star-trail SFX attached to projectiles via SFXSystem.
+// Standalone star-trail VFX attached to projectiles via VFXSystem.
 public partial class StarTrailEffect : SpecialEffect
 {
 	public const string ScenePath = "res://scenes/effects/star_trail.tscn";

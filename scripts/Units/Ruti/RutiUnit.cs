@@ -15,6 +15,17 @@ public partial class RutiUnit : ChampionUnit
 
 	private const string ResolveBuffKey = "unbreakable_resolve_buff";
 
+	public override void OnAbilityCast(TriggerContext ctx)
+	{
+		base.OnAbilityCast(ctx);
+		var source = ctx.SourceUnit ?? this;
+		if (source == null || !GodotObject.IsInstanceValid(source) || source.IsDead) return;
+
+		int armorBonus = ByStar(10, 20, 35);
+		source.AddAbilityBuff("Unbreakable Resolve", 8f, AbilityId);
+		source.AddTempStat("armor", armorBonus, 8f);
+	}
+
 	public override void OnAbilityCastFinished(TriggerContext ctx)
 	{
 		base.OnAbilityCastFinished(ctx);
@@ -22,7 +33,7 @@ public partial class RutiUnit : ChampionUnit
 		var source = ctx.SourceUnit ?? this;
 	
 		AddDelayedAction(0.35f, () => {
-			SFX.PlayOnUnit(source, "shield_white", "origin", 4.0f, new SfxOptions
+			VFX.PlayOnUnit(source, "shield_white", "origin", 4.0f, new VfxOptions
 			{
 				Offset = new Vector3(0, 0, 0.03f),
 				Id = $"unbreakable_resolve_{source?.GetInstanceId() ?? 0}",
@@ -105,12 +116,16 @@ public class RutiAbility : UnitAbilityDefinition
 			3 => 125,
 			_ => 50
 		};
-		// Replace
+		string armor = unit != null ? UnitBase.ByStar(UnitBase.GetLevel(unit), 10, 20, 35).ToString() : "10/20/35";
+
 		return formatted
+			.Replace("{bonus_res}", $"[color=#ffdd44]{armor}[/color]")
+			.Replace("{res_type}", "[color=#ffdd44]armor[/color]")
+			.Replace("{duration}", "8")
+			.Replace("{damage_type}", "[color=#ff7777]physical damage[/color]")
 			.Replace("{bonus_dmg}", $"[color=#ff7777]{bonusDmg}[/color]")
 			.Replace("{armor_perlvl}", $"[color=#ffdd44]10/20/35[/color]")
-			.Replace("{bonusDmg_perlvl}", $"[color=#ff7777]50/75/125[/color]")			
-			;
+			.Replace("{bonusDmg_perlvl}", $"[color=#ff7777]50/75/125[/color]");
 	}
 
 	public RutiAbility()
@@ -118,20 +133,9 @@ public class RutiAbility : UnitAbilityDefinition
 		Id = AbilityId;
 		Name = "Unbreakable Resolve";
 		Description = "Ruti casts a shield gaining {bonus_res} {res_type} for {duration} seconds.\n\nWhile the ability is active, Ruti's attack will deal {bonus_dmg} bonus {damage_type}.\n\nArmor Gained: {armor_perlvl}\nBonus Damage: {bonusDmg_perlvl}";
-		TargetType = "non_targeted";
-		CanCrit = false;
+		RequiresTarget = false;
 		Range = 0.0f;
 		CastTime = 0.4f;
-		IsDamagingAbility = false;
-		DamageType = DamageType.Physical;
-		BaseDamage = 0;
-		TargetLimit = 0;
-		ResistanceValues = new[] { 10, 20, 35 };
-		GrantsArmor = true;
-		GrantsMagicRes = false;
-		Duration = 8;
-
-		// SFX Configuration
 		Icon = "ruti.png";
 	}
 }

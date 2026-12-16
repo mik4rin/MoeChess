@@ -5,7 +5,6 @@ const ASSET_ROOT := "res://assets"
 const ICON_ROOT := "res://assets/icons"
 const CHARACTER_ROOT := "res://assets/characters"
 const EFFECT_ROOT := "res://assets/effects"
-const STAR_PARTICLE_IMPORT := "res://assets/effects/textures/star_particle.png.import"
 
 var _scan_queued := false
 var _applying := false
@@ -83,10 +82,9 @@ func _update_import_file(import_path: String) -> bool:
 	var normalized_path := import_path.replace("\\", "/")
 	var is_texture_import := normalized_path.ends_with(".png.import") or normalized_path.ends_with(".jpg.import") or normalized_path.ends_with(".jpeg.import") or normalized_path.ends_with(".webp.import")
 	var is_icon := normalized_path.begins_with(ICON_ROOT + "/") or normalized_path.contains("_icon.")
-	var disable_star_particle_mipmaps := normalized_path == STAR_PARTICLE_IMPORT
-	var is_3d_texture := is_texture_import and not is_icon and not disable_star_particle_mipmaps and (normalized_path.begins_with(CHARACTER_ROOT + "/") or normalized_path.begins_with(EFFECT_ROOT + "/"))
+	var is_3d_texture := is_texture_import and not is_icon and (normalized_path.begins_with(CHARACTER_ROOT + "/") or normalized_path.begins_with(EFFECT_ROOT + "/"))
 	var disable_effect_geometry_data := normalized_path.begins_with(EFFECT_ROOT + "/") and normalized_path.ends_with(".glb.import")
-	if not is_icon and not disable_star_particle_mipmaps and not is_3d_texture and not disable_effect_geometry_data:
+	if not is_icon and not is_3d_texture and not disable_effect_geometry_data:
 		return false
 
 	var source_file := FileAccess.open(import_path, FileAccess.READ)
@@ -103,8 +101,7 @@ func _update_import_file(import_path: String) -> bool:
 		updated = updated.replace("compress/mode=0", "compress/mode=2")
 		updated = updated.replace("compress/high_quality=false", "compress/high_quality=true")
 		updated = updated.replace("mipmaps/generate=false", "mipmaps/generate=true")
-	if disable_star_particle_mipmaps:
-		updated = updated.replace("mipmaps/generate=true", "mipmaps/generate=false")
+		updated = updated.replace("process/fix_alpha_border=false", "process/fix_alpha_border=true")
 	if disable_effect_geometry_data:
 		updated = updated.replace("meshes/ensure_tangents=true", "meshes/ensure_tangents=false")
 		updated = updated.replace("meshes/create_shadow_meshes=true", "meshes/create_shadow_meshes=false")

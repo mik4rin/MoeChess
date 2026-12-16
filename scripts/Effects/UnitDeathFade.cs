@@ -1,12 +1,37 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Godot;
 
 // Applies a 1.5s head-to-feet dissolve shader to dead unit meshes.
 public static class UnitDeathFade
 {
 	private static Shader _shader;
+	private static readonly Dictionary<(Texture2D tex, uint tintRgba, int alphaCutMilli), ShaderMaterial> _materialCache = new();
 	private static readonly Dictionary<UnitBase, Tween> _activeTweens = new();
 	private static readonly Dictionary<MeshInstance3D, Material> _savedOverrides = new();
+	private sealed class FadeState { public bool MaterialsApplied; }
+	private static readonly ConditionalWeakTable<UnitBase, FadeState> _fadeStates = new();
+
+	private static ShaderMaterial GetOrCreateDissolveMaterial(Texture2D tex, Color tint, float alphaCut)
+	{
+		uint tintRgba = tint.ToRgba32();
+		int alphaCutMilli = Mathf.RoundToInt(alphaCut * 1000f);
+		var key = (tex, tintRgba, alphaCutMilli);
+		if (_materialCache.TryGetValue(key, out var cached) && GodotObject.IsInstanceValid(cached))
+		{
+			return cached;
+		}
+
+		var mat = new ShaderMaterial { Shader = _shader };
+		if (tex != null)
+		{
+			mat.SetShaderParameter("albedo_texture", tex);
+		}
+		mat.SetShaderParameter("albedo_tint", tint);
+		mat.SetShaderParameter("alpha_cut", alphaCut);
+		_materialCache[key] = mat;
+		return mat;
+	}
 
 	public static void CleanupForUnit(UnitBase unit)
 	{
@@ -45,6 +70,7 @@ public static class UnitDeathFade
 		if (unit.CurrentPovTier == PovVisibilityTier.Culled)
 		{
 			unit.SetOutlineVisible(false);
+			_fadeStates.GetValue(unit, static _ => new FadeState()).MaterialsApplied = true;
 			UnitReadabilityManager.ClearFromUnit(unit);
 			unit.DissolveProgress = 1.0f;
 			unit.VisualModel.Visible = false;
@@ -75,6 +101,7 @@ public static class UnitDeathFade
 		if (_shader == null) return;
 
 		unit.SetOutlineVisible(false);
+		_fadeStates.GetValue(unit, static _ => new FadeState()).MaterialsApplied = true;
 		UnitReadabilityManager.ClearFromUnit(unit);
 
 		if (unit.CachedMeshInstances.Count == 0 && unit.VisualModel != null)
@@ -87,7 +114,7 @@ public static class UnitDeathFade
 		float spanY = Mathf.Max(headY - feetY, 0.01f);
 		float duration = CombatTuning.DeathFadeDuration;
 
-		var dissolveMaterials = new List<ShaderMaterial>();
+		var dissolveMeshes = new List<MeshInstance3D>();
 		var meshes = unit.CachedMeshInstances;
 		for (int i = 0; i < meshes.Count; i++)
 		{
@@ -105,33 +132,35 @@ public static class UnitDeathFade
 			}
 
 			int surfaces = meshInst.Mesh.GetSurfaceCount();
+			bool meshDissolved = false;
 			for (int s = 0; s < surfaces; s++)
 			{
-				var dissolve = new ShaderMaterial { Shader = _shader };
+				Texture2D tex = null;
+				Color tint = Colors.White;
+				float alphaCut = 0f;
 				var source = overrideSource ?? (meshInst.GetActiveMaterial(s) as BaseMaterial3D);
 				if (source != null)
 				{
-					float alphaCut = 0f;
 					if (source.Transparency == BaseMaterial3D.TransparencyEnum.AlphaScissor) alphaCut = source.AlphaScissorThreshold;
 					else if (source.Transparency == BaseMaterial3D.TransparencyEnum.Alpha) alphaCut = 0.5f;
 
-					dissolve.SetShaderParameter("albedo_texture", source.AlbedoTexture);
-					dissolve.SetShaderParameter("albedo_tint", source.AlbedoColor);
-					dissolve.SetShaderParameter("alpha_cut", alphaCut);
-				}
-				else
-				{
-					dissolve.SetShaderParameter("albedo_tint", new Color(1f, 1f, 1f, 1f));
-					dissolve.SetShaderParameter("alpha_cut", 0f);
+					tex = source.AlbedoTexture;
+					tint = source.AlbedoColor;
 				}
 
-				dissolve.SetShaderParameter("front_y", headY);
-				meshInst.SetSurfaceOverrideMaterial(s, dissolve);
-				dissolveMaterials.Add(dissolve);
+				var dissolveMat = GetOrCreateDissolveMaterial(tex, tint, alphaCut);
+				meshInst.SetSurfaceOverrideMaterial(s, dissolveMat);
+				meshDissolved = true;
+			}
+
+			if (meshDissolved)
+			{
+				meshInst.SetInstanceShaderParameter("front_y", headY);
+				dissolveMeshes.Add(meshInst);
 			}
 		}
 
-		if (dissolveMaterials.Count == 0) return;
+		if (dissolveMeshes.Count == 0) return;
 
 		unit.DissolveProgress = 0.0f;
 		bool dynamicShadowCleared = false;
@@ -142,9 +171,13 @@ public static class UnitDeathFade
 			if (!GodotObject.IsInstanceValid(unit)) return;
 			float progress = Mathf.Clamp((headY - y) / spanY, 0.0f, 1.0f);
 			unit.DissolveProgress = progress;
-			for (int i = 0; i < dissolveMaterials.Count; i++)
+			for (int i = 0; i < dissolveMeshes.Count; i++)
 			{
-				dissolveMaterials[i].SetShaderParameter("front_y", y);
+				var meshInst = dissolveMeshes[i];
+				if (GodotObject.IsInstanceValid(meshInst))
+				{
+					meshInst.SetInstanceShaderParameter("front_y", y);
+				}
 			}
 			if (!dynamicShadowCleared && progress >= 0.72f)
 			{
@@ -170,6 +203,10 @@ public static class UnitDeathFade
 	{
 		if (unit == null || !GodotObject.IsInstanceValid(unit)) return;
 
+		float previousProgress = unit.DissolveProgress;
+		bool wasHidden = GodotObject.IsInstanceValid(unit.VisualModel) && !unit.VisualModel.Visible;
+		_fadeStates.TryGetValue(unit, out var fadeState);
+		bool needsRestore = fadeState?.MaterialsApplied == true || wasHidden || previousProgress != 0f;
 		unit.CancelDeathSequence();
 		unit.DissolveProgress = 0.0f;
 
@@ -179,34 +216,42 @@ public static class UnitDeathFade
 			_activeTweens.Remove(unit);
 		}
 
-		// Clear only our dissolve overrides; keep other surface overrides.
-		var meshes = unit.CachedMeshInstances;
-		for (int i = 0; i < meshes.Count; i++)
+		if (needsRestore)
 		{
-			var meshInst = meshes[i];
-			if (meshInst == null || !GodotObject.IsInstanceValid(meshInst) || meshInst.Mesh == null) continue;
-
-			if (_savedOverrides.Remove(meshInst, out var origOverride))
+			// Clear only our dissolve overrides; keep other surface overrides.
+			var meshes = unit.CachedMeshInstances;
+			for (int i = 0; i < meshes.Count; i++)
 			{
-				meshInst.MaterialOverride = origOverride;
-			}
+				var meshInst = meshes[i];
+				if (meshInst == null || !GodotObject.IsInstanceValid(meshInst) || meshInst.Mesh == null) continue;
 
-			int surfaces = meshInst.Mesh.GetSurfaceCount();
-			for (int s = 0; s < surfaces; s++)
-			{
-				if (meshInst.GetActiveMaterial(s) is ShaderMaterial material && material.Shader == _shader)
+				if (_savedOverrides.Remove(meshInst, out var origOverride))
 				{
-					meshInst.SetSurfaceOverrideMaterial(s, null);
+					meshInst.MaterialOverride = origOverride;
 				}
+
+				int surfaces = meshInst.Mesh.GetSurfaceCount();
+				for (int s = 0; s < surfaces; s++)
+				{
+					if (meshInst.GetActiveMaterial(s) is ShaderMaterial material && material.Shader == _shader)
+					{
+						meshInst.SetSurfaceOverrideMaterial(s, null);
+					}
+				}
+				meshInst.SetInstanceShaderParameter("front_y", 1000.0f);
 			}
+			if (fadeState != null) fadeState.MaterialsApplied = false;
 		}
 
-		if (GodotObject.IsInstanceValid(unit.VisualModel))
+		if (wasHidden)
 		{
 			unit.VisualModel.Visible = true;
 		}
-		ShadowLightingManager.ApplyToUnit(unit);
-		UnitReadabilityManager.ApplyToUnit(unit);
+		if (needsRestore)
+		{
+			ShadowLightingManager.ApplyToUnit(unit);
+			UnitReadabilityManager.ApplyToUnit(unit);
+		}
 		unit.HealthBar3D?.UpdateBars();
 	}
 }

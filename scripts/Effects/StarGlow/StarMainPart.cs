@@ -1,6 +1,6 @@
 using Godot;
 
-// Builds the static main-star mesh and ray shell; SFX host owns lifecycle.
+// Builds the static main-star mesh and ray shell; VFX host owns lifecycle.
 public partial class StarMainPart : Node3D
 {
 	private MeshInstance3D _model;

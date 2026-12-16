@@ -5,38 +5,28 @@ using System.Collections.Generic;
 using Godot;
 using MoeChess.Settings;
 
-// Debug renderer for unit movement paths and target rays (F6 toggles).
+// Debug renderer for unit interaction radius rings (F6 toggles).
 public partial class CombatDebugPathDrawer : Node3D
 {
 	public static CombatDebugPathDrawer Instance { get; private set; }
-	public static bool Enabled { get; set; } = false;
-
-	private MeshInstance3D _meshInstance;
-	private ImmediateMesh _immediateMesh;
-	private StandardMaterial3D _lineMaterial;
-
-	// Vibrant, high-contrast palette so each unit gets a distinct color
-	private static readonly Color[] UnitPalette = new Color[]
+	private static bool _enabled;
+	public static bool Enabled
 	{
-		new Color(0.00f, 0.90f, 1.00f, 0.95f), // 0: Neon Cyan
-		new Color(1.00f, 0.85f, 0.00f, 0.95f), // 1: Bright Yellow
-		new Color(1.00f, 0.20f, 0.75f, 0.95f), // 2: Hot Pink / Magenta
-		new Color(0.20f, 1.00f, 0.25f, 0.95f), // 3: Lime Green
-		new Color(1.00f, 0.50f, 0.00f, 0.95f), // 4: Bright Orange
-		new Color(0.70f, 0.35f, 1.00f, 0.95f), // 5: Electric Purple
-		new Color(0.25f, 0.65f, 1.00f, 0.95f), // 6: Deep Sky Blue
-		new Color(1.00f, 0.30f, 0.30f, 0.95f), // 7: Bright Coral / Red
-		new Color(0.10f, 1.00f, 0.80f, 0.95f), // 8: Mint / Aqua
-		new Color(1.00f, 0.95f, 0.40f, 0.95f), // 9: Warm Gold
-	};
-
-	public static Color GetUnitColor(int unitIndex)
-	{
-		if (unitIndex >= 0 && unitIndex < UnitPalette.Length)
-			return UnitPalette[unitIndex];
-		float hue = (unitIndex * 0.618033988749895f) % 1.0f;
-		return Color.FromHsv(hue, 0.9f, 1.0f, 0.95f);
+		get => _enabled;
+		set
+		{
+			_enabled = value;
+			if (Instance == null || !GodotObject.IsInstanceValid(Instance)) return;
+			Instance.SetProcess(value && DisplayServer.GetName() != "headless");
+			if (Instance._meshInstance != null) Instance._meshInstance.Visible = value;
+		}
 	}
+
+	private MultiMeshInstance3D _meshInstance;
+	private MultiMesh _radiusInstances;
+	private Transform3D[] _cachedTransforms = Array.Empty<Transform3D>();
+	private int _visibleCount = -1;
+	private StandardMaterial3D _lineMaterial;
 
 	public static void EnsureInstance(Node caller)
 	{
@@ -49,6 +39,7 @@ public partial class CombatDebugPathDrawer : Node3D
 
 		var drawer = new CombatDebugPathDrawer();
 		drawer.Name = "CombatDebugPathDrawer";
+		Instance = drawer;
 		sceneRoot.CallDeferred("add_child", drawer);
 	}
 
@@ -76,27 +67,42 @@ public partial class CombatDebugPathDrawer : Node3D
 			return;
 		}
 
-		_immediateMesh = new ImmediateMesh();
+		const int segments = 64;
+		var vertices = new Vector3[segments * 2];
+		for (int i = 0; i < segments; i++)
+		{
+			float a = Mathf.Tau * i / segments;
+			float b = Mathf.Tau * (i + 1) / segments;
+			vertices[i * 2] = new Vector3(Mathf.Cos(a), 0, Mathf.Sin(a));
+			vertices[i * 2 + 1] = new Vector3(Mathf.Cos(b), 0, Mathf.Sin(b));
+		}
+		var arrays = new Godot.Collections.Array();
+		arrays.Resize((int)Mesh.ArrayType.Max);
+		arrays[(int)Mesh.ArrayType.Vertex] = vertices;
+		var ring = new ArrayMesh();
+		ring.AddSurfaceFromArrays(Mesh.PrimitiveType.Lines, arrays);
+		_radiusInstances = new MultiMesh { TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, Mesh = ring };
 		_lineMaterial = new StandardMaterial3D
 		{
 			ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-			VertexColorUseAsAlbedo = true,
+			AlbedoColor = Colors.Cyan,
 			Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
 			CullMode = BaseMaterial3D.CullModeEnum.Disabled,
 			NoDepthTest = false
 		};
 
-		_meshInstance = new MeshInstance3D
+		_meshInstance = new MultiMeshInstance3D
 		{
 			Name = "DebugLineMesh",
-			Mesh = _immediateMesh,
+			Multimesh = _radiusInstances,
+			MaterialOverride = _lineMaterial,
 			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
 		};
 		AddChild(_meshInstance);
 		SetProcess(Enabled);
 		if (!Enabled) _meshInstance.Visible = false;
 
-		GD.Print("[CombatDebugPathDrawer] Visual path & target lines initialized. Toggle with F6 (paths) / F7 (SFX hitboxes).");
+		GD.Print("[CombatDebugPathDrawer] Unit interaction radius initialized. Toggle with F6 (radius) / F7 (VFX hitboxes).");
 	}
 
 	public override void _Input(InputEvent @event)
@@ -109,26 +115,26 @@ public partial class CombatDebugPathDrawer : Node3D
 			if (key.Keycode == Key.F6)
 			{
 				Toggle();
-				GD.Print($"[CombatDebugPathDrawer] Visual path & target lines: {(Enabled ? "ENABLED" : "DISABLED")}");
-				GameChatLog.Log($"[LINES] Visual combat lines: {(Enabled ? "ON" : "OFF")}");
+				GD.Print($"[CombatDebugPathDrawer] Unit interaction radius: {(Enabled ? "ENABLED" : "DISABLED")}");
+				GameChatLog.Log($"[RADIUS] Unit interaction radius: {(Enabled ? "ON" : "OFF")}");
 				GetViewport()?.SetInputAsHandled();
 			}
 			else if (key.Keycode == Key.F7)
 			{
-				SfxCollision.DebugDrawHitboxes = !SfxCollision.DebugDrawHitboxes;
-				var activeSfx = GetTree()?.GetNodesInGroup("active_sfx");
-				if (activeSfx != null)
+				VfxCollision.DebugDrawHitboxes = !VfxCollision.DebugDrawHitboxes;
+				var activeVfx = GetTree()?.GetNodesInGroup("active_vfx");
+				if (activeVfx != null)
 				{
-					for (int i = 0; i < activeSfx.Count; i++)
+					for (int i = 0; i < activeVfx.Count; i++)
 					{
-						if (activeSfx[i] is SpecialEffect sfx && GodotObject.IsInstanceValid(sfx))
+						if (activeVfx[i] is SpecialEffect vfx && GodotObject.IsInstanceValid(vfx))
 						{
-							sfx.RefreshDebugHitboxVisual();
+							vfx.RefreshDebugHitboxVisual();
 						}
 					}
 				}
-				GD.Print($"[SFX] Visual SFX hitboxes: {(SfxCollision.DebugDrawHitboxes ? "ENABLED" : "DISABLED")}");
-				GameChatLog.Log($"[HITBOX] Visual SFX hitboxes: {(SfxCollision.DebugDrawHitboxes ? "ON" : "OFF")}");
+				GD.Print($"[VFX] Visual VFX hitboxes: {(VfxCollision.DebugDrawHitboxes ? "ENABLED" : "DISABLED")}");
+				GameChatLog.Log($"[HITBOX] Visual VFX hitboxes: {(VfxCollision.DebugDrawHitboxes ? "ON" : "OFF")}");
 				GetViewport()?.SetInputAsHandled();
 			}
 		}
@@ -153,261 +159,43 @@ public partial class CombatDebugPathDrawer : Node3D
 		}
 	}
 
-	private readonly Dictionary<UnitBase, UnitBase> _previewTargetsCache = new();
-	private float _prepRedrawAccum = 0.25f;
-
 	public override void _Process(double delta)
 	{
-		if (_immediateMesh == null) return;
-
-		if (!Enabled || DisplayServer.GetName() == "headless")
+		if (_radiusInstances == null) return;
+		if (!Enabled)
 		{
-			if (_meshInstance != null) _meshInstance.Visible = false;
 			SetProcess(false);
 			return;
 		}
 
-		// Redraw Prep previews at 5 Hz and active combat every frame.
-		bool combatActive = CombatSimulationController.Instance != null && CombatSimulationController.Instance.IsCombatPhase;
-		if (!combatActive)
+		var viewedUnits = UnitBase.GetUnitsForBoard(PovRenderOptimizer.ResolveCurrentViewedBoardId());
+		int required = viewedUnits.Count;
+		if (required > _cachedTransforms.Length)
 		{
-			_prepRedrawAccum += (float)delta;
-			if (_prepRedrawAccum < 0.20f) return;
-			_prepRedrawAccum = 0f;
+			int capacity = Mathf.Max(32, _cachedTransforms.Length * 2);
+			while (capacity < required) capacity *= 2;
+			_cachedTransforms = new Transform3D[capacity];
+			_radiusInstances.InstanceCount = capacity;
+			_visibleCount = -1;
 		}
-		else
+		int index = 0;
+		foreach (var unit in viewedUnits)
 		{
-			_prepRedrawAccum = 0.25f;
-		}
-
-		_meshInstance.Visible = true;
-		_immediateMesh.ClearSurfaces();
-
-		// 1. Gather player-owned units
-		var playerUnits = GetPlayerOwnedUnits();
-		if (playerUnits.Count == 0) return;
-
-		// Compute preview targets for units not yet in active combat
-		var previewTargets = _previewTargetsCache;
-		previewTargets.Clear();
-		for (int i = 0; i < playerUnits.Count; i++)
-		{
-			var u = playerUnits[i];
-			var ai = u.CombatAI;
-			if (ai == null) continue;
-			if (ai.IsCombatActive && ai.CurrentTarget != null && GodotObject.IsInstanceValid(ai.CurrentTarget) && !ai.CurrentTarget.Stats.IsDead)
+			if (!GodotObject.IsInstanceValid(unit) || unit.IsQueuedForDeletion()
+				|| !unit.IsVisibleInTree() || !unit.IsInteractable || unit.Stats.IsDead) continue;
+			var transform = new Transform3D(Basis.FromScale(Vector3.One * UnitDragController.InteractionRadius), unit.GlobalPosition + Vector3.Up * 0.05f);
+			if (index >= _visibleCount || !_cachedTransforms[index].IsEqualApprox(transform))
 			{
-				previewTargets[u] = ai.CurrentTarget;
+				_cachedTransforms[index] = transform;
+				_radiusInstances.SetInstanceTransform(index, transform);
 			}
-			else
-			{
-				var t = ai.FindTftTarget(ai.GetGridCoord());
-				if (t != null)
-				{
-					previewTargets[u] = t;
-				}
-			}
+			index++;
 		}
-
-		// 2. Begin line rendering surface
-		_immediateMesh.SurfaceBegin(Mesh.PrimitiveType.Lines, _lineMaterial);
-
-		for (int i = 0; i < playerUnits.Count; i++)
+		if (index != _visibleCount)
 		{
-			var unit = playerUnits[i];
-			var color = GetUnitColor(i);
-			previewTargets.TryGetValue(unit, out var pTarget);
-			DrawUnitDebugLines(unit, color, pTarget);
+			_visibleCount = index;
+			_radiusInstances.VisibleInstanceCount = index;
 		}
-
-		_immediateMesh.SurfaceEnd();
-	}
-
-	private List<UnitBase> GetPlayerOwnedUnits()
-	{
-		var result = new List<UnitBase>();
-		var all = UnitBase.AllUnits;
-		if (all == null) return result;
-
-		int localPlayerId = PlayerManager.Instance?.LocalPlayerId ?? 1;
-		int viewedPlayerId = PlayerManager.Instance?.CurrentScoutedPlayerId ?? localPlayerId;
-		int activeBoardId = PlayerManager.Instance?.GetActiveBoardForScouting(viewedPlayerId) ?? viewedPlayerId;
-		bool isVisitor = PlayerManager.Instance != null && PlayerManager.Instance.IsPlayerVisitorInMatch(viewedPlayerId);
-
-		for (int i = 0; i < all.Count; i++)
-		{
-			var u = all[i];
-			if (u == null || !GodotObject.IsInstanceValid(u) || u.IsQueuedForDeletion() || u.Stats.IsDead)
-				continue;
-			if (u.CurrentState != UnitState.OnField)
-				continue;
-
-			if (PlayerManager.Instance != null && u.BoardId != activeBoardId)
-				continue;
-
-			// Match viewed player (visiting units have IsEnemyUnit = true)
-			bool isOwned = (PlayerManager.Instance == null && !u.IsEnemyUnit)
-				|| (u.OwningPlayerNumber == viewedPlayerId && (!u.IsEnemyUnit || isVisitor));
-			if (isOwned)
-			{
-				result.Add(u);
-			}
-		}
-
-		// Sort deterministically in grid reading order
-		result.Sort(UnitCombatAI.CompareUnitsByGridReadingOrder);
-		return result;
-	}
-
-	private void DrawUnitDebugLines(UnitBase unit, Color color, UnitBase previewTarget = null)
-	{
-		var ai = unit.CombatAI;
-		if (ai == null) return;
-
-		Vector3 uPos = unit.GlobalPosition;
-		float groundY = uPos.Y + 0.18f;
-		float chestY = uPos.Y + 0.65f;
-
-		// A. Foot Ring at the unit's base: shows which unit owns this color
-		AddRing(new Vector3(uPos.X, groundY, uPos.Z), 0.45f, color, 12);
-
-		// Resolve Target
-		UnitBase target = ai.CurrentTarget;
-		if ((target == null || !GodotObject.IsInstanceValid(target) || target.Stats.IsDead) && !ai.IsCombatActive)
-		{
-			// Preview target before combat starts if enemies are on the board
-			target = previewTarget ?? ai.FindTftTarget(ai.GetGridCoord());
-		}
-
-		// B. Target Line & Target Marker
-		if (target != null && GodotObject.IsInstanceValid(target) && !target.Stats.IsDead)
-		{
-			Vector3 tPos = target.GlobalPosition;
-			float tChestY = tPos.Y + 0.65f;
-			float tGroundY = tPos.Y + 0.12f;
-
-			// Target Ray from unit chest to target chest
-			AddThickLine(
-				new Vector3(uPos.X, chestY, uPos.Z),
-				new Vector3(tPos.X, tChestY, tPos.Z),
-				color,
-				0.025f
-			);
-
-			// Target Indicator at enemy's feet (diamond + ring)
-			AddRing(new Vector3(tPos.X, tGroundY, tPos.Z), 0.52f, color, 12);
-			AddDiamond(new Vector3(tPos.X, tGroundY, tPos.Z), 0.35f, color);
-		}
-
-		// C. Movement Path / Direction Line
-		var pathPoints = new List<Vector3>();
-		pathPoints.Add(new Vector3(uPos.X, groundY, uPos.Z));
-
-		if (ai.IsMovingStep)
-		{
-			pathPoints.Add(new Vector3(ai.StepTargetPos.X, groundY, ai.StepTargetPos.Z));
-		}
-
-		var cachedPath = ai.CachedPath;
-		if (cachedPath != null && cachedPath.Count > 0 && (target == null || !ai.IsEnemyInAttackRange(target)))
-		{
-			for (int p = ai.PathIndex; p < cachedPath.Count; p++)
-			{
-				Vector2I hex = cachedPath[p];
-				Vector3 worldPos = HexBattleGrid.Instance != null
-					? HexBattleGrid.Instance.GridToWorld(hex, unit.BoardId)
-					: uPos;
-				pathPoints.Add(new Vector3(worldPos.X, groundY, worldPos.Z));
-			}
-		}
-
-		if (pathPoints.Count == 1)
-		{
-			// Unit has no cached path and is not stepping
-			if (target != null && GodotObject.IsInstanceValid(target))
-			{
-				if (!ai.IsEnemyInAttackRange(target))
-				{
-					// Direction towards target (1.5m preview arrow)
-					Vector3 dir = (target.GlobalPosition - uPos);
-					dir.Y = 0;
-					if (dir.LengthSquared() > 0.05f)
-					{
-						pathPoints.Add(new Vector3(uPos.X, groundY, uPos.Z) + dir.Normalized() * 1.5f);
-					}
-				}
-			}
-		}
-
-		// Draw path segments
-		for (int s = 0; s < pathPoints.Count - 1; s++)
-		{
-			Vector3 pA = pathPoints[s];
-			Vector3 pB = pathPoints[s + 1];
-			AddThickLine(pA, pB, color, 0.035f);
-
-			// Intermediate waypoint marker
-			if (s > 0)
-			{
-				AddDiamond(pA, 0.12f, color);
-			}
-		}
-
-		// Final path destination marker
-		if (pathPoints.Count > 1)
-		{
-			Vector3 dest = pathPoints[pathPoints.Count - 1];
-			AddRing(dest, 0.32f, color, 8);
-		}
-	}
-
-	private void AddLine(Vector3 start, Vector3 end, Color color)
-	{
-		_immediateMesh.SurfaceSetColor(color);
-		_immediateMesh.SurfaceAddVertex(start);
-		_immediateMesh.SurfaceSetColor(color);
-		_immediateMesh.SurfaceAddVertex(end);
-	}
-
-	private void AddThickLine(Vector3 start, Vector3 end, Color color, float width = 0.035f)
-	{
-		AddLine(start, end, color);
-
-		Vector3 delta = end - start;
-		delta.Y = 0;
-		if (delta.LengthSquared() < 0.001f) return;
-
-		Vector3 dir = delta.Normalized();
-		Vector3 perp = new Vector3(-dir.Z, 0, dir.X) * width;
-
-		AddLine(start + perp, end + perp, color);
-		AddLine(start - perp, end - perp, color);
-	}
-
-	private void AddRing(Vector3 center, float radius, Color color, int segments = 12)
-	{
-		float step = Mathf.Tau / segments;
-		for (int i = 0; i < segments; i++)
-		{
-			float a1 = i * step;
-			float a2 = (i + 1) * step;
-			Vector3 p1 = center + new Vector3(Mathf.Cos(a1) * radius, 0, Mathf.Sin(a1) * radius);
-			Vector3 p2 = center + new Vector3(Mathf.Cos(a2) * radius, 0, Mathf.Sin(a2) * radius);
-			AddLine(p1, p2, color);
-		}
-	}
-
-	private void AddDiamond(Vector3 center, float size, Color color)
-	{
-		Vector3 north = center + new Vector3(0, 0, -size);
-		Vector3 east = center + new Vector3(size, 0, 0);
-		Vector3 south = center + new Vector3(0, 0, size);
-		Vector3 west = center + new Vector3(-size, 0, 0);
-
-		AddLine(north, east, color);
-		AddLine(east, south, color);
-		AddLine(south, west, color);
-		AddLine(west, north, color);
 	}
 
 	public override void _ExitTree()

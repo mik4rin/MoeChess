@@ -1,6 +1,6 @@
 using Godot;
 
-// One-shot explosion-star SFX that frees itself after particle lifetime.
+// One-shot explosion-star VFX that frees itself after particle lifetime.
 public partial class StarExplodeEffect : SpecialEffect
 {
 	public const string ScenePath = "res://scenes/effects/star_explode.tscn";

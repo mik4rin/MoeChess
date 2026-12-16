@@ -32,19 +32,20 @@ public partial class ProjectileEffect : SpecialEffect
 
 	private static QuadMesh _headless2DMesh;
 	private static StandardMaterial3D _headless2DMat;
+	private static SphereMesh _sharedDefaultSphere;
 
 	public override string GetPoolKey() => IsHeadlessProxy ? "headless_2d" : "";
 
 	[Export] public float HitDistance { get; set; } = 0.25f;
 	protected override bool HandlesOwnHitDetection => true;
 
-	public override SfxHitbox GetBaseHitbox()
+	public override VfxHitbox GetBaseHitbox()
 	{
-		SfxHitbox baseBox = base.GetBaseHitbox();
+		VfxHitbox baseBox = base.GetBaseHitbox();
 		return HitDistance > 0.251f ? baseBox.WithMinRadius(HitDistance) : baseBox;
 	}
 
-	private SfxWorldBox BuildSimWorldBox(Vector3 worldPos, Vector3 travelDir)
+	private VfxWorldBox BuildSimWorldBox(Vector3 worldPos, Vector3 travelDir)
 	{
 		Vector3 dir = HasExplicitFacingDirection ? FacingDirection : travelDir;
 		Basis orient = ComputeFacingOrientation(dir);
@@ -134,12 +135,12 @@ public partial class ProjectileEffect : SpecialEffect
 	{
 		base._EnterTree();
 		ResetTrajectory();
-		SfxSimulationManager.Register(this);
+		VfxSimulationManager.Register(this);
 	}
 
 	public override void _ExitTree()
 	{
-		SfxSimulationManager.Unregister(this);
+		VfxSimulationManager.Unregister(this);
 		base._ExitTree();
 	}
 
@@ -163,8 +164,8 @@ public partial class ProjectileEffect : SpecialEffect
 		}
 		if (IsInsideTree() && _currentSimPos != Vector3.Zero)
 		{
-			GlobalPosition = SfxSimulationManager.IsSimulationActive
-				? _lastSimPos.Lerp(_currentSimPos, SfxSimulationManager.InterpolationAlpha)
+			GlobalPosition = VfxSimulationManager.IsSimulationActive
+				? _lastSimPos.Lerp(_currentSimPos, VfxSimulationManager.InterpolationAlpha)
 				: _currentSimPos;
 		}
 	}
@@ -237,12 +238,39 @@ public partial class ProjectileEffect : SpecialEffect
 	{
 		if (_isEnding || IsFinished) return;
 
+		if (TargetLocked && !_lockedHitNotified
+			&& (TargetNode == null || !GodotObject.IsInstanceValid(TargetNode) || TargetNode.IsQueuedForDeletion()
+				|| TargetNode is UnitBase lockedTarget && (lockedTarget.IsDead || lockedTarget.CurrentState != UnitState.OnField))
+			&& SourceUnit != null && GodotObject.IsInstanceValid(SourceUnit) && !SourceUnit.IsQueuedForDeletion())
+		{
+			UnitBase replacement = null;
+			float nearestDistance = float.MaxValue;
+			foreach (var candidate in UnitBase.GetUnitsForBoard(SourceUnit.BoardId))
+			{
+				if (candidate == null || !GodotObject.IsInstanceValid(candidate) || candidate.IsQueuedForDeletion()
+					|| candidate.IsDead || candidate.CurrentState != UnitState.OnField || !candidate.CanBeTargeted
+					|| candidate.BoardId != SourceUnit.BoardId || !SourceUnit.IsEnemyTo(candidate)) continue;
+				float distance = GlobalPosition.DistanceSquaredTo(candidate.GlobalPosition);
+				if (distance >= nearestDistance) continue;
+				nearestDistance = distance;
+				replacement = candidate;
+			}
+			if (replacement != null)
+			{
+				TargetNode = replacement;
+				TargetUnit = replacement;
+				FaceTargetNode = replacement;
+				Retarget(replacement, replacement);
+			}
+		}
+
 		if (TargetLocked && TargetNode != null && GodotObject.IsInstanceValid(TargetNode) && !TargetNode.IsQueuedForDeletion())
 		{
 			// Only recompute for an explicit target attachment.
 			if (!string.IsNullOrWhiteSpace(TargetAttachmentName) && TargetNode is UnitBase u)
 			{
 				TargetPos = u.GetAttachmentWorldPosition(TargetAttachmentName) + Offset;
+				if (VfxSimulationManager.IsSimulationActive) TargetPos += u.GlobalPosition - u.GetVisualWorldPosition();
 			}
 		}
 
@@ -303,7 +331,7 @@ public partial class ProjectileEffect : SpecialEffect
 
 		_lastPosition = _currentSimPos;
 
-		if (!SfxSimulationManager.IsSimulationActive)
+		if (!VfxSimulationManager.IsSimulationActive)
 		{
 			GlobalPosition = _currentSimPos;
 			Vector3 tangent = diff + new Vector3(0f, 4f * ArcHeight * (1f - 2f * _progress), 0f);
@@ -332,15 +360,17 @@ public partial class ProjectileEffect : SpecialEffect
 		}
 	}
 
+	protected override bool UsesFixedSimulationClock => true;
+
 	protected override void OnPovTierApplied(PovVisibilityTier tier)
 	{
-		if (SfxSimulationManager.IsSimulationActive && !_isEnding && !IsPooled)
+		if (VfxSimulationManager.IsSimulationActive && !_isEnding && !IsPooled)
 		{
 			bool culled = tier == PovVisibilityTier.Culled;
 			SetProcess(!culled);
 			if (!culled && IsInsideTree())
 			{
-				GlobalPosition = _lastSimPos.Lerp(_currentSimPos, SfxSimulationManager.InterpolationAlpha);
+				GlobalPosition = _lastSimPos.Lerp(_currentSimPos, VfxSimulationManager.InterpolationAlpha);
 			}
 		}
 	}
@@ -374,7 +404,7 @@ public partial class ProjectileEffect : SpecialEffect
 		CheckSkillshotHits(_lastSimPos, _currentSimPos);
 		_lastPosition = _currentSimPos;
 
-		if (!SfxSimulationManager.IsSimulationActive)
+		if (!VfxSimulationManager.IsSimulationActive)
 		{
 			GlobalPosition = _currentSimPos;
 			Vector3 projDir = HasExplicitFacingDirection ? FacingDirection : _skillshotDirection;
@@ -419,9 +449,9 @@ public partial class ProjectileEffect : SpecialEffect
 	private void CheckSkillshotHits(Vector3 from, Vector3 to)
 	{
 		int boardId = SourceUnit?.BoardId > 0 ? SourceUnit.BoardId : 1;
-		SfxWorldBox fromBox = BuildSimWorldBox(from, _skillshotDirection);
-		SfxWorldBox toBox = BuildSimWorldBox(to, _skillshotDirection);
-		var hits = SfxCollision.FindUnitsInSweptObb(fromBox, toBox, boardId, HitRequireEnemy, SourceUnit, _skillshotUnits);
+		VfxWorldBox fromBox = BuildSimWorldBox(from, _skillshotDirection);
+		VfxWorldBox toBox = BuildSimWorldBox(to, _skillshotDirection);
+		var hits = VfxCollision.FindUnitsInSweptObb(fromBox, toBox, boardId, HitRequireEnemy, SourceUnit, _skillshotUnits);
 		for (int i = 0; i < hits.Count; i++)
 		{
 			NotifyHit(hits[i]);
@@ -433,13 +463,13 @@ public partial class ProjectileEffect : SpecialEffect
 		if (TargetNode == null || !GodotObject.IsInstanceValid(TargetNode) || TargetNode.IsQueuedForDeletion()) return false;
 
 		Vector3 dir = to - from;
-		SfxWorldBox fromBox = BuildSimWorldBox(from, dir);
-		SfxWorldBox toBox = BuildSimWorldBox(to, dir);
+		VfxWorldBox fromBox = BuildSimWorldBox(from, dir);
+		VfxWorldBox toBox = BuildSimWorldBox(to, dir);
 		if (TargetNode is UnitBase unit)
 		{
-			return SfxCollision.CheckSweptObbHitsUnit(fromBox, toBox, unit);
+			return VfxCollision.CheckSweptObbHitsUnit(fromBox, toBox, unit);
 		}
-		return SfxCollision.DistancePointToSegment(TargetPos, from, to) <= Mathf.Max(0.01f, toBox.MaxRadius);
+		return VfxCollision.DistancePointToSegment(TargetPos, from, to) <= Mathf.Max(0.01f, toBox.MaxRadius);
 	}
 
 	private void NotifyHit(Node3D target)
@@ -477,7 +507,7 @@ public partial class ProjectileEffect : SpecialEffect
 
 	public override void _Process(double delta)
 	{
-		if (SfxSimulationManager.IsSimulationActive)
+		if (VfxSimulationManager.IsSimulationActive)
 		{
 			// Sim steps run at 30 Hz; _Process only interpolates viewed visuals.
 			if (CurrentPovTier == PovVisibilityTier.Culled)
@@ -487,7 +517,7 @@ public partial class ProjectileEffect : SpecialEffect
 			}
 
 			float dt = (float)delta;
-			float alpha = SfxSimulationManager.InterpolationAlpha;
+			float alpha = VfxSimulationManager.InterpolationAlpha;
 			GlobalPosition = _lastSimPos.Lerp(_currentSimPos, alpha);
 
 			Vector3 projDir = HasExplicitFacingDirection ? FacingDirection : (_currentSimPos - _lastSimPos);
@@ -504,7 +534,7 @@ public partial class ProjectileEffect : SpecialEffect
 				ApplyTransition(factor);
 			}
 
-			if (SfxCollision.DebugDrawHitboxes || _debugMeshVisible)
+			if (VfxCollision.DebugDrawHitboxes || _debugMeshVisible)
 			{
 				UpdateDebugHitboxVisual();
 			}
@@ -516,7 +546,7 @@ public partial class ProjectileEffect : SpecialEffect
 
 	public override void EndEffect(bool immediate = false)
 	{
-		SfxSimulationManager.Unregister(this);
+		VfxSimulationManager.Unregister(this);
 		if (!immediate && TargetLocked)
 		{
 			NotifyLockedHitOnEnd();
@@ -545,10 +575,11 @@ public partial class ProjectileEffect : SpecialEffect
 
 	private void CreateDefaultVisual()
 	{
+		_sharedDefaultSphere ??= new SphereMesh { Radius = 0.17f, Height = 0.34f, RadialSegments = 14, Rings = 8 };
 		var orbInst = new MeshInstance3D
 		{
 			Name = "ContrastOrb",
-			Mesh = new SphereMesh { Radius = 0.17f, Height = 0.34f, RadialSegments = 14, Rings = 8 },
+			Mesh = _sharedDefaultSphere,
 			MaterialOverride = CombatProjectile.CreateContrastOrbMaterial(VisualColor),
 			CastShadow = GeometryInstance3D.ShadowCastingSetting.Off
 		};

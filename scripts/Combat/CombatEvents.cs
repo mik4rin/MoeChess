@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Godot;
 
 // Combat event broker with O(1) unit routing and dead-listener pruning.
@@ -73,16 +74,17 @@ public static class CombatEvents
 	private static readonly Dictionary<UnitBase, Action> _unitCombatEndListeners = new();
 
 	// Units that already have a TreeExiting cleanup hook attached
-	private static readonly HashSet<UnitBase> _hookedUnits = new();
+	private sealed class HookMarker { }
+	private static readonly ConditionalWeakTable<UnitBase, HookMarker> _hookedUnits = new();
 
 	private static void HookUnitTreeExit(UnitBase unit)
 	{
-		if (_hookedUnits.Add(unit))
+		if (!_hookedUnits.TryGetValue(unit, out _))
 		{
+			_hookedUnits.Add(unit, new HookMarker());
 			unit.TreeExiting += () =>
 			{
 				if (unit.IsChangingBoardParent) return;
-				_hookedUnits.Remove(unit);
 				UnsubscribeUnit(unit);
 			};
 		}
@@ -225,6 +227,7 @@ public static class CombatEvents
 
 	public static void EmitAbilityCastFinished(UnitBase source, AbilityData ability, UnitBase primaryTarget, List<UnitBase> affected)
 	{
+		if (GodotObject.IsInstanceValid(source)) source.ItemEffects?.OnCastFinished(ability, primaryTarget, affected);
 		// 1. Direct O(1) Unit dispatch (zero CPU wasted on unrelated units)
 		if (source != null && GodotObject.IsInstanceValid(source))
 		{
@@ -243,6 +246,8 @@ public static class CombatEvents
 
 	public static void EmitDamageDealt(UnitBase source, UnitBase target, DamageType type, float amount, bool isCrit, DamageSource sourceKind = DamageSource.Attack)
 	{
+		if (GodotObject.IsInstanceValid(source)) source.ItemEffects?.OnDamageDealt(target, type, amount, isCrit, sourceKind);
+		if (GodotObject.IsInstanceValid(target)) target.ItemEffects?.OnDamageTaken(source, type, amount, isCrit, sourceKind);
 		// 1. Direct O(1) Unit dispatch
 		if (source != null && GodotObject.IsInstanceValid(source) && _unitDamageDealtListeners.TryGetValue(source, out var srcHandler))
 		{
@@ -262,6 +267,7 @@ public static class CombatEvents
 
 	public static void EmitAbilityCast(UnitBase source, AbilityData ability, UnitBase primaryTarget, List<UnitBase> affected)
 	{
+		if (GodotObject.IsInstanceValid(source)) source.ItemEffects?.OnAbilityCast(ability, primaryTarget, affected);
 		// 1. Direct O(1) Unit dispatch
 		if (source != null && GodotObject.IsInstanceValid(source) && _unitCastStartListeners.TryGetValue(source, out var unitHandler))
 		{
@@ -384,6 +390,7 @@ public static class CombatEvents
 
 	public static void EmitCombatStart(UnitBase unit)
 	{
+		if (GodotObject.IsInstanceValid(unit)) unit.ItemEffects?.OnCombatStart();
 		if (unit != null && GodotObject.IsInstanceValid(unit) && _unitCombatStartListeners.TryGetValue(unit, out var handler))
 		{
 			handler?.Invoke();
@@ -392,6 +399,7 @@ public static class CombatEvents
 
 	public static void EmitCombatEnd(UnitBase unit)
 	{
+		if (GodotObject.IsInstanceValid(unit)) unit.ItemEffects?.OnCombatEnd();
 		if (unit != null && GodotObject.IsInstanceValid(unit) && _unitCombatEndListeners.TryGetValue(unit, out var handler))
 		{
 			handler?.Invoke();
@@ -401,6 +409,7 @@ public static class CombatEvents
 	public static void EmitTakedown(UnitBase source, UnitBase victim, bool isKiller)
 	{
 		if (source == null || victim == null) return;
+		if (GodotObject.IsInstanceValid(source)) source.ItemEffects?.OnTakedown(victim, isKiller);
 		var list = _takedownSubscribers;
 		for (int i = 0; i < list.Length; i++)
 		{
@@ -434,7 +443,6 @@ public static class CombatEvents
 		RebuildAbilityCastFinishedSubscribers();
 		RebuildUnitDeathSubscribers();
 		RebuildTakedownSubscribers();
-		_hookedUnits.Clear();
 		_unitCastFinishedListeners.Clear();
 		_unitCastStartListeners.Clear();
 		_unitDamageDealtListeners.Clear();

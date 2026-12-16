@@ -39,8 +39,6 @@ public partial class UnitCombatAI
 				_isInWindup = false;
 				_isInBackswing = true;
 				ExecuteAttackImpact((_currentActionTarget != null && GodotObject.IsInstanceValid(_currentActionTarget) && !_currentActionTarget.IsDead) ? _currentActionTarget : CurrentTarget);
-				// Full mana after impact cancels backswing to cast immediately
-				if (TryCastAbility()) return;
 			}
 
 			// Backswing complete
@@ -209,32 +207,32 @@ public partial class UnitCombatAI
 		else
 		{
 			float dealt = GameActions.ExecuteAttackDamage(Unit, target, isCrit);
-			Vector3 sfxScale = (Unit.Stats.scale_sfx > 0.001f) ? Vector3.One * Unit.Stats.scale_sfx : Vector3.One;
-			if (!string.IsNullOrEmpty(Unit.Stats.sfx_attack))
-				SFX.SpawnSfx(new SfxOptions
+			Vector3 vfxScale = (Unit.Stats.scale_vfx > 0.001f) ? Vector3.One * Unit.Stats.scale_vfx : Vector3.One;
+			if (!string.IsNullOrEmpty(Unit.Stats.vfx_attack))
+				VFX.SpawnVfx(new VfxOptions
 				{
-					Route = SfxRoute.Unit,
-					Sfx = Unit.Stats.sfx_attack,
+					Route = VfxRoute.Unit,
+					Vfx = Unit.Stats.vfx_attack,
 					Source = Unit,
 					Target = target,
 					Attachment = Unit.Stats.attach_source,
 					TargetAttachment = Unit.Stats.attach_target,
 					Duration = 0.4f,
 					Parent = Unit.GetParent(),
-					Scale = sfxScale
+					Scale = vfxScale
 				});
 
-			if (!string.IsNullOrEmpty(Unit.Stats.sfx_hit))
-				SFX.SpawnSfx(new SfxOptions
+			if (!string.IsNullOrEmpty(Unit.Stats.vfx_hit))
+				VFX.SpawnVfx(new VfxOptions
 				{
-					Route = SfxRoute.Impact,
-					Sfx = Unit.Stats.sfx_hit,
+					Route = VfxRoute.Impact,
+					Vfx = Unit.Stats.vfx_hit,
 					Source = Unit,
 					Target = target,
 					TargetAttachment = Unit.Stats.attach_target,
 					Duration = 0.4f,
 					Parent = Unit.GetParent(),
-					Scale = sfxScale
+					Scale = vfxScale
 				});
 
 			// Melee unit gains mana ONLY after damaging target
@@ -299,7 +297,7 @@ public partial class UnitCombatAI
 		if (Unit.Stats.mana_total > 0 && Unit.Stats.mana_current < Unit.Stats.mana_total) return;
 
 		var ability = Unit.Ability ?? GameDatabase.GetAbility(Unit.Stats.ability);
-		bool needsTarget = ability == null || (ability.TargetType != "non_targeted" && ability.TargetType != "targeted_point");
+		bool needsTarget = ability == null || ability.RequiresTarget;
 
 		if (needsTarget && !IsTargetValid(CurrentTarget))
 		{
@@ -354,8 +352,7 @@ public partial class UnitCombatAI
 		if (Unit.Stats.mana_total <= 0 || Unit.Stats.mana_current < Unit.Stats.mana_total) return false;
 
 		var ability = Unit.Ability ?? GameDatabase.GetAbility(Unit.Stats.ability);
-		bool isNonTargeted = Unit.Stats.can_cast_without_target
-			|| (ability != null && (ability.TargetType == "non_targeted" || ability.TargetType == "self"));
+		bool isNonTargeted = Unit.Stats.can_cast_without_target || (ability != null && !ability.RequiresTarget);
 		if (isNonTargeted) return true;
 
 		if (!IsTargetValid(CurrentTarget))

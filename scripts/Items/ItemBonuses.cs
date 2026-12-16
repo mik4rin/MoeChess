@@ -14,7 +14,7 @@ internal struct ItemBonuses
 		Mana += item.mana_starting;
 		AttackSpeed += item.atk_spd;
 		CritChance += item.crit_ch;
-		Damage = (1f + Damage) * (1f + item.dmg_multiplier) - 1f;
+		Damage += item.dmg_multiplier;
 		AbilityCrit |= item.can_ability_crit;
 	}
 }

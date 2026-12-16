@@ -1,6 +1,6 @@
 using Godot;
 
-// Appearance settings for the main star SFX.
+// Appearance settings for the main star VFX.
 [GlobalClass]
 public partial class StarMainProfile : Resource
 {

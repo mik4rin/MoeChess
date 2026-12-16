@@ -3,12 +3,12 @@ using Godot;
 [GlobalClass]
 public partial class UnitDragController : Node3D
 {
+    public const float InteractionRadius = 1.2f;
     public static UnitDragController Instance { get; private set; }
 
     [Export] public NodePath PlayerBenchPath { get; set; } = "../PlayerBench";
     [Export] public NodePath PlayerHexFieldPath { get; set; } = "../PlayerHexField";
     [Export] public NodePath EnemyHexFieldPath { get; set; } = "../EnemyHexField";
-    [Export] public NodePath PlayerPath { get; set; } = "../Player";
     [Export] public NodePath InspectCardPath { get; set; } = "../UnitInspectUI";
 
     private UnitBase _draggedUnit = null;
@@ -52,10 +52,16 @@ public partial class UnitDragController : Node3D
         if (_previewSwapUnit == unit) _previewSwapUnit = null;
     }
 
+    public void ClearHoveredUnitForItemInteraction()
+    {
+        if (_hoveredUnit != null && GodotObject.IsInstanceValid(_hoveredUnit))
+            _hoveredUnit.SetOutlineVisible(false);
+        _hoveredUnit = null;
+    }
+
     private Node _playerBench;
     private Node _playerHexField;
     private Node _enemyHexField;
-    private Node _player;
     private UnitInspectCard _inspectCard;
 
     private CanvasLayer _dragOverlayLayer;
@@ -75,15 +81,6 @@ public partial class UnitDragController : Node3D
     private bool _lastSellOverlayVisible;
     private bool _isDragOverlayActive;
 
-    private Node GetCurrentPlayer()
-    {
-        if (_player != null && GodotObject.IsInstanceValid(_player))
-        {
-            return _player;
-        }
-        _player = PlayerManager.Instance?.LocalPlayerAvatar ?? GetTree()?.CurrentScene?.FindChild("Player", true, false);
-        return (_player != null && GodotObject.IsInstanceValid(_player)) ? _player : null;
-    }
 
     public int LocalPlayerId => PlayerManager.Instance?.LocalPlayerId ?? 1;
 
@@ -206,8 +203,6 @@ public partial class UnitDragController : Node3D
             _playerHexField = GetNodeOrNull(PlayerHexFieldPath) ?? GetParent()?.GetNodeOrNull("PlayerHexField");
         if (EnemyHexFieldPath != null)
             _enemyHexField = GetNodeOrNull(EnemyHexFieldPath) ?? GetParent()?.GetNodeOrNull("EnemyHexField");
-        if (PlayerPath != null)
-            _player = GetNodeOrNull(PlayerPath) ?? GetParent()?.GetNodeOrNull("Player");
         if (InspectCardPath != null)
             _inspectCard = GetNodeOrNull<UnitInspectCard>(InspectCardPath) ?? GetParent()?.GetNodeOrNull<UnitInspectCard>("UnitInspectUI");
 
@@ -231,10 +226,11 @@ public partial class UnitDragController : Node3D
         _dragSubViewport = new SubViewport
         {
             Name = "DragSubViewport",
+            Size = new Vector2I(64, 64),
             TransparentBg = true,
             HandleInputLocally = false,
             OwnWorld3D = false,
-            Msaa3D = Viewport.Msaa.Msaa4X,
+            Msaa3D = ResolveTargetMsaa3D(GetViewport()),
             PositionalShadowAtlasSize = 0,
             PositionalShadowAtlasQuad0 = SubViewport.PositionalShadowAtlasQuadrantSubdiv.Disabled,
             PositionalShadowAtlasQuad1 = SubViewport.PositionalShadowAtlasQuadrantSubdiv.Disabled,
@@ -279,9 +275,10 @@ public partial class UnitDragController : Node3D
             _dragSubViewport.MeshLodThreshold = mainVp.MeshLodThreshold;
         }
 
-        // Use MSAA3D on the held unit without shadow-atlas overhead.
+        // Match main viewport MSAA3D on the held unit without shadow-atlas overhead.
         _dragSubViewport.Msaa2D = Viewport.Msaa.Disabled;
-        _dragSubViewport.Msaa3D = Viewport.Msaa.Msaa4X;
+        Viewport.Msaa targetMsaa = ResolveTargetMsaa3D(mainVp);
+        if (_dragSubViewport.Msaa3D != targetMsaa) _dragSubViewport.Msaa3D = targetMsaa;
         _dragSubViewport.Scaling3DMode = Viewport.Scaling3DModeEnum.Bilinear;
         _dragSubViewport.Scaling3DScale = 1.0f;
         _dragSubViewport.ScreenSpaceAA = Viewport.ScreenSpaceAAEnum.Disabled;
@@ -289,6 +286,22 @@ public partial class UnitDragController : Node3D
         _dragSubViewport.UseDebanding = false;
         _dragSubViewport.PositionalShadowAtlasSize = 0;
         _dragSubViewport.RenderTargetClearMode = SubViewport.ClearMode.Always;
+    }
+
+    private static Viewport.Msaa ResolveTargetMsaa3D(Viewport mainVp)
+    {
+        var settings = MoeChess.Settings.SettingsManager.Instance;
+        if (settings?.Current != null)
+        {
+            return settings.Current.Msaa3D switch
+            {
+                MoeChess.Settings.MsaaSetting.Msaa2x => Viewport.Msaa.Msaa2X,
+                MoeChess.Settings.MsaaSetting.Msaa4x => Viewport.Msaa.Msaa4X,
+                MoeChess.Settings.MsaaSetting.Msaa8x => Viewport.Msaa.Msaa8X,
+                _ => Viewport.Msaa.Disabled
+            };
+        }
+        return mainVp?.Msaa3D ?? Viewport.Msaa.Disabled;
     }
 
     private void EnsureDragOverlayLighting(Camera3D mainCam)
@@ -489,17 +502,6 @@ public partial class UnitDragController : Node3D
 
         if (DraggedUnit != null)
         {
-            var curPlayer = GetCurrentPlayer();
-            if (curPlayer is Node3D playerNode && curPlayer.HasMethod("turn"))
-            {
-                var unitPos = DraggedUnit.GlobalPosition;
-                var dir = new Vector3(unitPos.X - playerNode.GlobalPosition.X, 0f, unitPos.Z - playerNode.GlobalPosition.Z);
-                if (dir.LengthSquared() > 0.001f)
-                {
-                    curPlayer.Call("turn", dir.Normalized(), (float)delta);
-                }
-            }
-
             var mainCam = GetViewport()?.GetCamera3D();
             bool camMoved = false;
             if (mainCam != null)
@@ -533,7 +535,13 @@ public partial class UnitDragController : Node3D
 
     public override void _Input(InputEvent @event)
     {
+        if (MoeChess.UI.ShopUI.Instance?.IsHoldingCard == true && @event is InputEventMouse) return;
         base._Input(@event);
+
+        if (ItemInventoryUI.Instance?.IsPointerDragging == true)
+        {
+            return;
+        }
 
         if (DraggedUnit != null)
         {
@@ -552,8 +560,11 @@ public partial class UnitDragController : Node3D
 
     public override void _UnhandledInput(InputEvent @event)
     {
+        if (MoeChess.UI.ShopUI.Instance?.IsHoldingCard == true && @event is InputEventMouse) return;
         base._UnhandledInput(@event);
+        if (ItemInventoryUI.Instance?.IsPointerDragging == true) return;
         if (LoadingScreen.IsLoading) return;
+        if (MoeChess.Shards.ShardUI.Instance?.IsSelectionOverlayOpen == true) return;
 
         if (@event is InputEventMouseButton mb)
         {
@@ -561,17 +572,6 @@ public partial class UnitDragController : Node3D
             {
                 if (mb.Pressed)
                 {
-                    var camera = GetViewport().GetCamera3D();
-                    if (camera != null && ItemInventoryUI.Instance is { HasSelection: true } inventory)
-                    {
-                        var unit = FindUnitUnderRay(camera.ProjectRayOrigin(mb.Position), camera.ProjectRayNormal(mb.Position), true);
-                        if (inventory.HandleUnitClick(unit))
-                        {
-                            GetViewport().SetInputAsHandled();
-                            return;
-                        }
-                    }
-
                     // If inspect card is opened, dismiss it without swallowing the unit pickup
                     if (_inspectCard != null && _inspectCard.IsCardVisible)
                     {
@@ -614,9 +614,15 @@ public partial class UnitDragController : Node3D
         {
             if (DraggedUnit == null)
             {
+                if (ItemInventoryUI.Instance?.SuppressUnitHover == true)
+                {
+                    ClearHoveredUnitForItemInteraction();
+                    return;
+                }
                 var hoveredCtrl = GetViewport()?.GuiGetHoveredControl();
                 if (hoveredCtrl != null && hoveredCtrl.MouseFilter != Control.MouseFilterEnum.Ignore)
                 {
+                    ClearHoveredUnitForItemInteraction();
                     return;
                 }
                 UpdateHover(mm.Position);
@@ -698,65 +704,27 @@ public partial class UnitDragController : Node3D
         return true;
     }
 
-	private static UnitBase ResolveUnitFromCollider(GodotObject collider)
+	private bool CanInteractWithUnit(UnitBase unit) =>
+		unit != null && GodotObject.IsInstanceValid(unit) && unit.IsInteractable && ItemAnvilDefinition.CanInteract(unit, LocalPlayerId);
+
+	public UnitBase FindUnitAtScreen(Vector2 screenPosition, bool requireControllable)
 	{
-		if (collider == null) return null;
-		if (collider is UnitBase unit) return unit;
-		if (collider is Node node)
-		{
-			var current = node;
-			while (current != null)
-			{
-				if (current is UnitBase u) return u;
-				current = current.GetParent();
-			}
-		}
-		return null;
+		var camera = GetViewport().GetCamera3D();
+		if (camera == null) return null;
+		var origin = camera.ProjectRayOrigin(screenPosition);
+		var normal = camera.ProjectRayNormal(screenPosition);
+		var unit = UnitPointerPicker.RaycastUnit(GetWorld3D(), origin, normal, 100f, 4);
+		if (unit != null && unit != DraggedUnit && CanInteractWithUnit(unit) && unit.Stats?.IsDead == false
+			&& unit.IsVisibleInTree() && (!requireControllable || CanControlUnit(unit)))
+			return unit;
+		return FindUnitUnderRay(origin, normal, requireControllable);
 	}
 
-	public UnitBase FindUnitUnderRay(Vector3 rayOrigin, Vector3 rayNormal, bool requireControllable)
-	{
-		var allUnits = UnitBase.AllUnits;
+	public bool IsUnitUnderPointer(Vector2 screenPosition) => FindUnitAtScreen(screenPosition, false) != null;
 
-		UnitBase bestUnit = null;
-		float bestT = float.MaxValue;
-		float bestDistSqXZ = float.MaxValue;
-
-		float lenSqXZ = rayNormal.X * rayNormal.X + rayNormal.Z * rayNormal.Z;
-		if (lenSqXZ < 1e-6f) return null;
-
-		foreach (var unit in allUnits)
-		{
-			if (unit == DraggedUnit || !GodotObject.IsInstanceValid(unit) || unit.Stats.IsDead || !unit.IsInteractable) continue;
-			if (requireControllable && !CanControlUnit(unit)) continue;
-
-			Vector3 basePos = unit.GlobalPosition;
-			float headHeight = unit.GetHeadHeight();
-			float height = Mathf.Max(1.8f, headHeight > 0.1f ? headHeight * 1.3f : 2.2f);
-			// Full radius covering all parts of unit model (staff, weapon, dress, arms)
-			float radius = Mathf.Max(0.9f, unit.CollisionRadius * 1.6f);
-
-			float dx = basePos.X - rayOrigin.X;
-			float dz = basePos.Z - rayOrigin.Z;
-			float t = (dx * rayNormal.X + dz * rayNormal.Z) / lenSqXZ;
-			if (t <= 0f || t >= 200f) continue;
-
-			Vector3 p = rayOrigin + rayNormal * t;
-			float distSqXZ = (p.X - basePos.X) * (p.X - basePos.X) + (p.Z - basePos.Z) * (p.Z - basePos.Z);
-			float relY = p.Y - basePos.Y;
-
-			if (distSqXZ <= radius * radius && relY >= -0.3f && relY <= height + 0.4f)
-			{
-				if (t < bestT - 0.5f || (Mathf.Abs(t - bestT) <= 0.5f && distSqXZ < bestDistSqXZ))
-				{
-					bestT = t;
-					bestDistSqXZ = distSqXZ;
-					bestUnit = unit;
-				}
-			}
-		}
-		return bestUnit;
-	}
+	public UnitBase FindUnitUnderRay(Vector3 rayOrigin, Vector3 rayNormal, bool requireControllable) =>
+		UnitPointerPicker.FindUnitUnderRay(rayOrigin, rayNormal, InteractionRadius, DraggedUnit,
+			unit => CanInteractWithUnit(unit) && (!requireControllable || CanControlUnit(unit)));
 
 	public bool TryPickUpUnit(Vector2 screenPos)
 	{
@@ -765,26 +733,12 @@ public partial class UnitDragController : Node3D
 
 		var rayOrigin = camera.ProjectRayOrigin(screenPos);
 		var rayNormal = camera.ProjectRayNormal(screenPos);
-		var spaceState = GetWorld3D().DirectSpaceState;
-
-		// 1. Primary ray query with broad collision mask
-		var query = PhysicsRayQueryParameters3D.Create(rayOrigin, rayOrigin + rayNormal * 500f);
-		query.CollideWithBodies = true;
-		query.CollideWithAreas = true;
-		query.CollisionMask = 63; // layers 1-6
-
-		var result = spaceState.IntersectRay(query);
-		if (result.Count > 0)
+		var unitToDrag = UnitPointerPicker.RaycastUnit(GetWorld3D(), rayOrigin, rayNormal, 500f, 63);
+		if (unitToDrag != null && CanControlUnit(unitToDrag))
 		{
-			var collider = result["collider"].AsGodotObject();
-			UnitBase unitToDrag = ResolveUnitFromCollider(collider);
-
-			if (unitToDrag != null && CanControlUnit(unitToDrag))
-			{
-				StartDragging(unitToDrag, screenPos);
-				UpdateDrag(screenPos);
-				return true;
-			}
+			StartDragging(unitToDrag, screenPos);
+			UpdateDrag(screenPos);
+			return true;
 		}
 
 		// 2. 3D ray-cylinder test against unit mesh bounds
@@ -794,43 +748,6 @@ public partial class UnitDragController : Node3D
 			StartDragging(meshUnit, screenPos);
 			UpdateDrag(screenPos);
 			return true;
-		}
-
-		// 3. Ground plane fallback: find closest unit within click radius of floor hit
-		var groundPlane = new Plane(Vector3.Up, 0f);
-		var groundHit = groundPlane.IntersectsRay(rayOrigin, rayNormal);
-		if (groundHit.HasValue)
-		{
-			Vector3 hitFloor = groundHit.Value;
-			var allUnits = UnitBase.AllUnits;
-
-			UnitBase closestUnit = null;
-			// Use collision radius for pickup radius (more accurate)
-			float closestDistSq = 1.5f * 1.5f; // Base pickup radius
-
-			foreach (var unit in allUnits)
-			{
-				if (unit == DraggedUnit || !GodotObject.IsInstanceValid(unit)) continue;
-				if (!CanControlUnit(unit)) continue;
-
-				float dx = unit.GlobalPosition.X - hitFloor.X;
-				float dz = unit.GlobalPosition.Z - hitFloor.Z;
-				float distSq = dx * dx + dz * dz;
-				// Scale pickup radius by unit's collision radius
-				float pickupRadius = Mathf.Max(1.0f, unit.CollisionRadius * unit.ModelScale * 1.5f);
-				if (distSq < pickupRadius * pickupRadius && distSq < closestDistSq)
-				{
-					closestDistSq = distSq;
-					closestUnit = unit;
-				}
-			}
-
-			if (closestUnit != null)
-			{
-				StartDragging(closestUnit, screenPos);
-				UpdateDrag(screenPos);
-				return true;
-			}
 		}
 
 		return false;
@@ -843,29 +760,16 @@ public partial class UnitDragController : Node3D
 
         var rayOrigin = camera.ProjectRayOrigin(screenPos);
         var rayNormal = camera.ProjectRayNormal(screenPos);
-        var spaceState = GetWorld3D().DirectSpaceState;
-
-        var query = PhysicsRayQueryParameters3D.Create(rayOrigin, rayOrigin + rayNormal * 100f);
-        query.CollideWithBodies = true;
-        query.CollideWithAreas = true;
-        query.CollisionMask = 4; // unit layer only
-
-        var result = spaceState.IntersectRay(query);
-        if (result.Count > 0)
+        var targetUnit = UnitPointerPicker.RaycastUnit(GetWorld3D(), rayOrigin, rayNormal, 100f, 4);
+        if (CanInteractWithUnit(targetUnit))
         {
-            var collider = result["collider"].AsGodotObject();
-            UnitBase targetUnit = ResolveUnitFromCollider(collider);
-
-            if (targetUnit != null && targetUnit.IsInteractable)
-            {
-                targetUnit.Inspect();
-                ShowInspectUI(targetUnit);
-                return true;
-            }
+            targetUnit.Inspect();
+            ShowInspectUI(targetUnit);
+            return true;
         }
 
         var rayUnit = FindUnitUnderRay(rayOrigin, rayNormal, false);
-        if (rayUnit != null)
+        if (CanInteractWithUnit(rayUnit))
         {
             rayUnit.Inspect();
             ShowInspectUI(rayUnit);
@@ -971,16 +875,6 @@ public partial class UnitDragController : Node3D
             EffectivePlayerHexField.Call("set_unit_drag_active", true);
         }
 
-        // Cancel player movement like pressing 'S' key and play unit_hold animation
-        var curPlayer = GetCurrentPlayer();
-        if (curPlayer != null && curPlayer.HasMethod("stop_movement"))
-        {
-            curPlayer.Call("stop_movement");
-        }
-        if (curPlayer != null && curPlayer.HasMethod("play_unit_hold"))
-        {
-            curPlayer.Call("play_unit_hold");
-        }
 
         // Prepare drag overlay lighting and camera sync
         var mainCam = GetViewport()?.GetCamera3D();
@@ -1078,7 +972,7 @@ public partial class UnitDragController : Node3D
         {
             MoeChess.UI.ShopUI.Instance.HideSellOverlay();
             var unitToSell = DraggedUnit;
-            SellUnit(unitToSell);
+            if (!SellUnit(unitToSell)) CompleteDragToPlacement(unitToSell);
             return;
         }
 
@@ -1134,6 +1028,11 @@ public partial class UnitDragController : Node3D
 
                     // Check if target bench slot already has a unit — swap if so
                     var benchOccupant = activeBench.Call("get_unit_at_slot", targetSlot).AsGodotObject() as UnitBase;
+                    if (_preDragState == UnitState.OnField && ItemAnvilDefinition.IsAnvil(benchOccupant))
+                    {
+                        CompleteDragToPlacement(DraggedUnit);
+                        return;
+                    }
                     if (benchOccupant != null && benchOccupant != DraggedUnit)
                     {
                         // Use pre-drag snapshot (CurrentState is Dragging now)
@@ -1236,6 +1135,11 @@ public partial class UnitDragController : Node3D
                 }
                 else if (EffectivePlayerHexField != null)
                 {
+                    if (ItemAnvilDefinition.IsAnvil(DraggedUnit))
+                    {
+                        CompleteDragToPlacement(DraggedUnit);
+                        return;
+                    }
                     Vector2I hex = (Vector2I)EffectivePlayerHexField.Call("get_hex_at_world_pos", dropPos);
                     if (hex.X < 0)
                     {
@@ -1353,12 +1257,6 @@ public partial class UnitDragController : Node3D
             EffectivePlayerHexField.Call("set_unit_drag_active", false);
         }
 
-        // Tell Player-owner to play unit_drop animation
-        var curPlayer = GetCurrentPlayer();
-        if (curPlayer != null && curPlayer.HasMethod("play_unit_drop"))
-        {
-            curPlayer.Call("play_unit_drop");
-        }
 
         // Check unit leveling up system (3 copies of same unit & star combine)
         UnitLevelManager.CheckAndCombine(GetTree().CurrentScene ?? (Node)GetTree().Root, localId);
@@ -1434,12 +1332,6 @@ public partial class UnitDragController : Node3D
             EffectivePlayerHexField.Call("set_unit_drag_active", false);
         }
 
-        var curPlayer = GetCurrentPlayer();
-        if (curPlayer != null)
-        {
-            if (curPlayer.HasMethod("play_unit_drop")) curPlayer.Call("play_unit_drop");
-            if (curPlayer.HasMethod("stop_unit_hold")) curPlayer.Call("stop_unit_hold");
-        }
     }
 
     public void ReleaseDraggedUnit(UnitBase unit)
@@ -1459,12 +1351,6 @@ public partial class UnitDragController : Node3D
                 activeBench.Call("set_unit_drag_active", false);
             if (EffectivePlayerHexField != null && EffectivePlayerHexField.HasMethod("set_unit_drag_active"))
                 EffectivePlayerHexField.Call("set_unit_drag_active", false);
-            var curPlayer = GetCurrentPlayer();
-            if (curPlayer != null)
-            {
-                if (curPlayer.HasMethod("play_unit_drop")) curPlayer.Call("play_unit_drop");
-                if (curPlayer.HasMethod("stop_unit_hold")) curPlayer.Call("stop_unit_hold");
-            }
             var cam = GetViewport()?.GetCamera3D();
             if (cam != null && cam.HasMethod("set_lmb_pan_enabled")) cam.Call("set_lmb_pan_enabled", true);
         }
@@ -1487,29 +1373,46 @@ public partial class UnitDragController : Node3D
         bool droppedOnBench = false;
         int targetSlot = -1;
 
-        if (_preDragState == UnitState.Benched && _preDragSlot >= 0 && activeBench != null)
+        bool restored = false;
+        if (_preDragState == UnitState.Benched && activeBench != null)
         {
-            droppedOnBench = true;
             targetSlot = _preDragSlot;
-            targetPos = (Vector3)activeBench.Call("get_slot_global_position", targetSlot);
-            activeBench.Call("bench_unit", targetSlot, unit);
-            unit.HexCoord = new Vector2I(-1, -1);
+            bool ok = targetSlot >= 0 && (bool)activeBench.Call("bench_unit", targetSlot, unit);
+            if (!ok)
+            {
+                int openSlot = (int)activeBench.Call("get_first_empty_slot");
+                if (openSlot >= 0)
+                {
+                    targetSlot = openSlot;
+                    ok = (bool)activeBench.Call("bench_unit", targetSlot, unit);
+                }
+            }
+            if (ok)
+            {
+                restored = true;
+                droppedOnBench = true;
+                targetPos = (Vector3)activeBench.Call("get_slot_global_position", targetSlot);
+                unit.HexCoord = new Vector2I(-1, -1);
+            }
         }
         else if (_preDragState == UnitState.OnField && _preDragHex.X >= 0 && EffectivePlayerHexField != null)
         {
-            targetPos = (Vector3)EffectivePlayerHexField.Call("get_hex_global_position", _preDragHex.X, _preDragHex.Y);
-            EffectivePlayerHexField.Call("place_unit", _preDragHex.X, _preDragHex.Y, unit);
-            unit.HexCoord = _preDragHex;
+            bool placed = (bool)EffectivePlayerHexField.Call("place_unit", _preDragHex.X, _preDragHex.Y, unit);
+            if (placed)
+            {
+                restored = true;
+                targetPos = (Vector3)EffectivePlayerHexField.Call("get_hex_global_position", _preDragHex.X, _preDragHex.Y);
+                unit.HexCoord = _preDragHex;
+            }
         }
-        else if (activeBench != null)
+        if (!restored && _preDragState != UnitState.Benched && activeBench != null)
         {
             int openSlot = (int)activeBench.Call("get_first_empty_slot");
-            if (openSlot >= 0)
+            if (openSlot >= 0 && (bool)activeBench.Call("bench_unit", openSlot, unit))
             {
                 droppedOnBench = true;
                 targetSlot = openSlot;
                 targetPos = (Vector3)activeBench.Call("get_slot_global_position", targetSlot);
-                activeBench.Call("bench_unit", targetSlot, unit);
                 unit.HexCoord = new Vector2I(-1, -1);
             }
         }
@@ -1527,6 +1430,9 @@ public partial class UnitDragController : Node3D
         }
 
         unit.OnDropped(targetPos, droppedOnBench, targetSlot);
+        unit.CancelSnapTween();
+        unit.GlobalPosition = targetPos;
+        unit.RestingPosition = targetPos;
         DraggedUnit = null;
 
         var camera = GetViewport()?.GetCamera3D();
@@ -1543,11 +1449,6 @@ public partial class UnitDragController : Node3D
         {
             EffectivePlayerHexField.Call("set_unit_drag_active", false);
         }
-        var curPlayer = GetCurrentPlayer();
-        if (curPlayer != null && curPlayer.HasMethod("stop_unit_hold"))
-        {
-            curPlayer.Call("stop_unit_hold");
-        }
 
         int localId = LocalPlayerId;
         GameActions.NotifyBoardStateChanged(localId);
@@ -1556,6 +1457,11 @@ public partial class UnitDragController : Node3D
     private void UpdateHover(Vector2 screenPos)
     {
         if (DraggedUnit != null) return;
+        if (ItemInventoryUI.Instance?.SuppressUnitHover == true)
+        {
+            ClearHoveredUnitForItemInteraction();
+            return;
+        }
         var camera = GetViewport().GetCamera3D();
         if (camera == null) return;
 
@@ -1573,7 +1479,7 @@ public partial class UnitDragController : Node3D
         if (result.Count > 0)
         {
             var collider = result["collider"].AsGodotObject();
-            hitUnit = ResolveUnitFromCollider(collider);
+            hitUnit = UnitPointerPicker.ResolveUnitFromCollider(collider);
         }
 
         if (hitUnit != null && !CanControlUnit(hitUnit))
@@ -1665,23 +1571,22 @@ public partial class UnitDragController : Node3D
         var activeBench = EffectivePlayerBench;
         if (activeBench != null) activeBench.Call("set_unit_drag_active", false);
         if (EffectivePlayerHexField != null) EffectivePlayerHexField.Call("set_unit_drag_active", false);
-        var curPlayer = GetCurrentPlayer();
-        if (curPlayer != null && curPlayer.HasMethod("stop_unit_hold")) curPlayer.Call("stop_unit_hold");
         var cam = GetViewport()?.GetCamera3D();
         if (cam != null && cam.HasMethod("set_lmb_pan_enabled")) cam.Call("set_lmb_pan_enabled", true);
     }
 
-    public void SellUnit(UnitBase unit)
+    public bool SellUnit(UnitBase unit)
     {
-        if (unit == null || !CanControlUnit(unit)) return;
+        if (unit == null || !CanControlUnit(unit)) return false;
+        if (!GameActions.SellUnit(unit)) return false;
         if (_hoveredUnit == unit) _hoveredUnit = null;
         if (_previewSwapUnit == unit) _previewSwapUnit = null;
-        GameActions.SellUnit(unit);
+        return true;
     }
 
     public void QuickToggleBenchField(UnitBase unit)
     {
-        if (unit == null || !CanControlUnit(unit)) return;
+        if (unit == null || ItemAnvilDefinition.IsAnvil(unit) || !CanControlUnit(unit)) return;
 
         bool isCombatOngoing = GameActions.IsCombatOngoing();
 

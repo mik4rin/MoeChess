@@ -4,7 +4,7 @@ render_mode cull_disabled, depth_draw_opaque, diffuse_lambert, specular_disabled
 uniform sampler2D albedo_texture : source_color, filter_linear_mipmap, repeat_enable;
 uniform vec4 albedo_tint : source_color = vec4(1.0);
 uniform float alpha_cut : hint_range(0.0, 1.0) = 0.5;
-uniform float front_y = 1000.0;                 // world Y of the erase front, drops from head to feet
+instance uniform float front_y = 1000.0;                 // world Y of the erase front, drops from head to feet
 uniform float ash_band : hint_range(0.0, 1.0) = 0.35; // world-space height of the dust crust under the front
 uniform vec4 ash_color : source_color = vec4(0.45, 0.4, 0.36, 1.0);
 

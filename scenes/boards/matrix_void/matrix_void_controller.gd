@@ -138,6 +138,7 @@ func _register_debris_slot(mesh_inst: MeshInstance3D, is_low_apron: bool) -> voi
 		fx_inst.set_instance_shader_parameter("fx_seed", seed_val + 17.3)
 		fx_inst.visible = false
 		mesh_inst.add_child(fx_inst)
+		_notify_board_visual(fx_inst)
 
 	_debris_slots.append({
 		"mesh": mesh_inst,
@@ -178,6 +179,7 @@ func _randomize_slot_variant(slot: Dictionary, preferred_idx: int = -1) -> void:
 
 	slot["variant_idx"] = next_idx
 	mesh_inst.mesh = _debris_variants[next_idx]
+	_notify_board_visual(mesh_inst)
 	if _phase_mat != null:
 		mesh_inst.set_surface_override_material(0, _phase_mat)
 
@@ -318,3 +320,9 @@ func get_debris_debug_stats() -> Dictionary:
 		"variant_pool_size": _debris_variants.size(),
 		"next_cycle_timer": _next_cycle_timer,
 	}
+
+
+func _notify_board_visual(mesh: MeshInstance3D) -> void:
+	var board := get_parent()
+	if board != null and board.has_method("RegisterBoardVisual"):
+		board.call("RegisterBoardVisual", mesh)

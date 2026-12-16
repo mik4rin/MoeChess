@@ -10,7 +10,7 @@ void vertex() {
 	float model_scale = max(length(MODEL_MATRIX[0].xyz), 0.0001);
 	vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float cam_dist = length(CAMERA_POSITION_WORLD - world_pos);
-	float zoom_scale = clamp(cam_dist / 15.0, 0.55, 2.15);
+	float zoom_scale = clamp(cam_dist / 15.0, 0.45, 2.25);
 	float world_extrude = outline_thickness * zoom_scale;
 	vec3 cam_to_vert = normalize(world_pos - CAMERA_POSITION_WORLD + vec3(0.00001));
 	vec3 local_push = (inverse(mat3(MODEL_MATRIX)) * cam_to_vert) * (view_depth_bias * zoom_scale);

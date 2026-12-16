@@ -85,6 +85,21 @@ public static class PlayerAvatarRegistry
 				UnitDrop = "Birth",
 				Win = "Spell Throw"
 			}
+		},
+		["Odette"] = new PlayerAvatarDefinition
+		{
+			Name = "Odette",
+			ScenePath = "res://assets/characters/player_odette/player_odette.tscn",
+			ModelScale = 0.016f,
+			Animations = new PlayerAnimations
+			{
+				Stand = "Stand",
+				Walk = "Walk",
+				WalkStop = "",
+				UnitHold = "",
+				UnitDrop = "Spell 17",
+				Win = "Spell 6"
+			}
 		}
 	};
 

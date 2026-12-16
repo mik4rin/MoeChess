@@ -38,6 +38,8 @@ public partial class HealthBarRenderer : Node3D
 	public override void _Ready()
 	{
 		Instance = this;
+		PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
+		SetProcess(false);
 
 		_shader = ResourceLoader.Load<Shader>("res://shaders/unit_healthbar.gdshader");
 		_mat = new ShaderMaterial { Shader = _shader };
@@ -81,47 +83,55 @@ public partial class HealthBarRenderer : Node3D
 		AddChild(_mmi);
 
 		_mm.VisibleInstanceCount = 0;
+		RenderingServer.FramePreDraw += UpdateInstances;
 	}
 
 	public override void _ExitTree()
 	{
+		RenderingServer.FramePreDraw -= UpdateInstances;
 		if (Instance == this) Instance = null;
 		base._ExitTree();
 	}
 
-	public override void _Process(double delta)
+	private void UpdateInstances()
 	{
-		if (_mm == null) return;
+		if (_mm == null || !IsInsideTree()) return;
 
 		int viewedBoard = PovRenderOptimizer.ViewedBoardId;
 		var units = UnitBase.GetUnitsForBoard(viewedBoard);
 		int gi = 0;
 		if (units != null)
 		{
-			for (int i = 0; i < units.Count && gi < MaxInstances; i++)
+			var camera = GetViewport()?.GetCamera3D();
+			var camSnap = camera != null && CameraFrustumSnapshot.Shared.Refresh(camera) ? CameraFrustumSnapshot.Shared : null;
+			for (int i = 0; i < units.Count; i++)
 			{
 				var unit = units[i];
 				if (unit == null || !GodotObject.IsInstanceValid(unit) || unit.IsQueuedForDeletion()) continue;
-				if (unit.CurrentPovTier != PovVisibilityTier.Full) continue;
 				var bar = unit.HealthBar3D;
+				Vector3 barPos = bar != null ? unit.GetVisualWorldPosition() + bar.Position : Vector3.Zero;
+				if (bar != null) bar.RefreshEquipmentIconsAt(barPos, camSnap);
+				if (unit.IsBeingDragged) continue;
+				if (unit.CurrentPovTier != PovVisibilityTier.Full) continue;
 				if (bar == null || !bar.ShouldRender) continue;
+				if (gi >= MaxInstances) continue;
 
 				// Anchor to interpolated VisualRoot so bars glide with units.
-				Vector3 barPos = unit.GetVisualWorldPosition() + bar.Position;
 				Color barColor = new Color(bar.FillColor.R, bar.FillColor.G, bar.FillColor.B, bar.IsReaved ? 1.0f : 0.0f);
 				Color barCustom = new Color(bar.HpRatio, bar.ManaRatio, bar.DivSpacingRatio, bar.Star);
 
-				if (gi >= _cachedVisibleCount || !barPos.IsEqualApprox(_cachedPositions[gi]))
+				bool newSlot = gi >= _cachedVisibleCount;
+				if (newSlot || !barPos.IsEqualApprox(_cachedPositions[gi]))
 				{
 					_cachedPositions[gi] = barPos;
-					_mm.SetInstanceTransform(gi, new Transform3D(Basis.Identity, barPos));
+					_mm.SetInstanceTransform(gi, new Transform3D(Basis.Identity, ToLocal(barPos)));
 				}
-				if (gi >= _cachedVisibleCount || !barColor.IsEqualApprox(_cachedColors[gi]))
+				if (newSlot || !barColor.IsEqualApprox(_cachedColors[gi]))
 				{
 					_cachedColors[gi] = barColor;
 					_mm.SetInstanceColor(gi, barColor);
 				}
-				if (gi >= _cachedVisibleCount || !barCustom.IsEqualApprox(_cachedCustom[gi]))
+				if (newSlot || !barCustom.IsEqualApprox(_cachedCustom[gi]))
 				{
 					_cachedCustom[gi] = barCustom;
 					_mm.SetInstanceCustomData(gi, barCustom);

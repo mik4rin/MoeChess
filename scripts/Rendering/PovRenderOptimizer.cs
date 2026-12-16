@@ -37,8 +37,6 @@ public partial class PovRenderOptimizer : Node
 	private static readonly List<CombatProjectile> ActiveBasicProjectiles = new(64);
 	private static readonly List<SpecialEffect> RefreshEffectsBuffer = new(128);
 	private static readonly List<CombatProjectile> RefreshProjectilesBuffer = new(64);
-	private static readonly Plane[] CachedFrustumPlanes = new Plane[6];
-	private static bool _hasValidFrustum;
 
 	private float _sweepTimer;
 	private Transform3D _lastCamTransform;
@@ -75,8 +73,14 @@ public partial class PovRenderOptimizer : Node
 		if (root == null) return;
 
 		_creationQueued = true;
-		_instance = new PovRenderOptimizer { Name = NodeName };
-		root.CallDeferred(Node.MethodName.AddChild, _instance);
+		Callable.From(() =>
+		{
+			_creationQueued = false;
+			if (!GodotObject.IsInstanceValid(root) || !root.IsInsideTree()) return;
+
+			_instance = new PovRenderOptimizer { Name = NodeName };
+			root.AddChild(_instance);
+		}).CallDeferred();
 	}
 
 	public static void RegisterEffect(SpecialEffect effect)
@@ -213,7 +217,7 @@ public partial class PovRenderOptimizer : Node
 
 		// Refresh frustum on-demand to avoid stale planes during camera moves.
 		UpdateFrustumCache(camera);
-		if (!_hasValidFrustum)
+		if (!CameraFrustumSnapshot.Shared.IsValid)
 		{
 			return PovVisibilityTier.Full;
 		}
@@ -236,33 +240,10 @@ public partial class PovRenderOptimizer : Node
 		return null;
 	}
 
-	private static void UpdateFrustumCache(Camera3D cam)
-	{
-		_hasValidFrustum = false;
-		if (cam == null || !GodotObject.IsInstanceValid(cam) || !cam.IsInsideTree()) return;
+	private static void UpdateFrustumCache(Camera3D cam) => CameraFrustumSnapshot.Shared.Refresh(cam);
 
-		var planes = cam.GetFrustum();
-		if (planes == null || planes.Count < 6) return;
-
-		for (int i = 0; i < 6; i++)
-		{
-			CachedFrustumPlanes[i] = planes[i];
-		}
-		_hasValidFrustum = true;
-	}
-
-	private static bool IsSphereInCachedFrustum(Vector3 center, float radius)
-	{
-		for (int i = 0; i < 6; i++)
-		{
-			// Frustum plane normals point outward; distance > radius is outside.
-			if (CachedFrustumPlanes[i].DistanceTo(center) > radius)
-			{
-				return false;
-			}
-		}
-		return true;
-	}
+	private static bool IsSphereInCachedFrustum(Vector3 center, float radius) =>
+		CameraFrustumSnapshot.Shared.IsSphereVisible(center, radius);
 
 	private static void RefreshAllTrackedEntities(Camera3D cam, bool forceFullOnViewedBoard = false)
 	{
@@ -288,7 +269,7 @@ public partial class PovRenderOptimizer : Node
 			{
 				tier = PovVisibilityTier.Full;
 			}
-			else if (cam != null && _hasValidFrustum && u.IsInsideTree())
+			else if (cam != null && CameraFrustumSnapshot.Shared.IsValid && u.IsInsideTree())
 			{
 				float r = Mathf.Max(2.5f, u.CollisionRadius * u.ModelScale * 3.0f);
 				Vector3 pos = u.GlobalPosition + Vector3.Up * (u.GetHeadHeight() * 0.5f);
@@ -329,7 +310,7 @@ public partial class PovRenderOptimizer : Node
 				{
 					tier = PovVisibilityTier.Full;
 				}
-				else if (cam != null && _hasValidFrustum && fx.IsInsideTree())
+				else if (cam != null && CameraFrustumSnapshot.Shared.IsValid && fx.IsInsideTree())
 				{
 					tier = IsSphereInCachedFrustum(fx.GlobalPosition, 6.0f + DefaultFrustumMargin)
 						? PovVisibilityTier.Full
@@ -368,7 +349,7 @@ public partial class PovRenderOptimizer : Node
 					? PovVisibilityTier.Culled
 					: (forceFullOnViewedBoard
 						? PovVisibilityTier.Full
-						: (cam != null && _hasValidFrustum && proj.IsInsideTree()
+						: (cam != null && CameraFrustumSnapshot.Shared.IsValid && proj.IsInsideTree()
 							? (IsSphereInCachedFrustum(proj.GlobalPosition, 4.0f + DefaultFrustumMargin) ? PovVisibilityTier.Full : PovVisibilityTier.Reduced)
 							: PovVisibilityTier.Full));
 
@@ -509,7 +490,7 @@ public partial class PovRenderOptimizer : Node
 			{
 				tier = PovVisibilityTier.Full;
 			}
-			else if (cam != null && _hasValidFrustum && u.IsInsideTree())
+			else if (cam != null && CameraFrustumSnapshot.Shared.IsValid && u.IsInsideTree())
 			{
 				float r = Mathf.Max(2.5f, u.CollisionRadius * u.ModelScale * 3.0f);
 				Vector3 pos = u.GlobalPosition + Vector3.Up * (u.GetHeadHeight() * 0.5f);
@@ -537,7 +518,7 @@ public partial class PovRenderOptimizer : Node
 				? PovVisibilityTier.Culled
 				: (forceFullOnViewedBoard
 					? PovVisibilityTier.Full
-					: (cam != null && _hasValidFrustum && fx.IsInsideTree()
+					: (cam != null && CameraFrustumSnapshot.Shared.IsValid && fx.IsInsideTree()
 						? (IsSphereInCachedFrustum(fx.GlobalPosition, 6.0f + DefaultFrustumMargin) ? PovVisibilityTier.Full : PovVisibilityTier.Reduced)
 						: PovVisibilityTier.Full));
 			ApplyEffectTier(fx, tier);
@@ -556,7 +537,7 @@ public partial class PovRenderOptimizer : Node
 				? PovVisibilityTier.Culled
 				: (forceFullOnViewedBoard
 					? PovVisibilityTier.Full
-					: (cam != null && _hasValidFrustum && proj.IsInsideTree()
+					: (cam != null && CameraFrustumSnapshot.Shared.IsValid && proj.IsInsideTree()
 						? (IsSphereInCachedFrustum(proj.GlobalPosition, 4.0f + DefaultFrustumMargin) ? PovVisibilityTier.Full : PovVisibilityTier.Reduced)
 						: PovVisibilityTier.Full));
 			proj.ApplyPovTier(tier);
@@ -575,7 +556,7 @@ public partial class PovRenderOptimizer : Node
 		QueuedEffectPromotions.Clear();
 		ActiveBasicProjectiles.Clear();
 		_renderedBoardId = 0;
-		_hasValidFrustum = false;
+		CameraFrustumSnapshot.Shared.Invalidate();
 		base._ExitTree();
 	}
 }

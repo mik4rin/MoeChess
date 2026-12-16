@@ -3,6 +3,7 @@ using Godot;
 
 public partial class SceneProjectileEffect : ProjectileEffect
 {
+	private static readonly StringName FlyOnReadyKey = "fly_on_ready", AutostartKey = "autostart", MotionSpeedKey = "speed", VelocityKey = "velocity", TravelSpeedKey = "travel_speed", FlyingKey = "_flying";
 	public string ScenePath { get; set; } = string.Empty;
 	public float ImpactHoldTime { get; set; } = 0.5f;
 
@@ -13,6 +14,7 @@ public partial class SceneProjectileEffect : ProjectileEffect
 	private Node3D _customVisual;
 	private bool _impactStarted;
 	private bool _cleanupDone;
+	private int _impactGeneration;
 
 	protected override void ApplyVisualColor()
 	{
@@ -54,9 +56,9 @@ public partial class SceneProjectileEffect : ProjectileEffect
 				}
 			}
 		}
-		else if (!string.IsNullOrWhiteSpace(ScenePath) && ResourceLoader.Exists(ScenePath))
+		else if (MoeChess.Common.ResourceCache.Exists(ScenePath))
 		{
-			PackedScene scene = SFX.LoadCachedScene(ScenePath);
+			PackedScene scene = VFX.LoadCachedScene(ScenePath);
 			if (scene != null)
 			{
 				_customVisual = scene.Instantiate<Node3D>();
@@ -88,6 +90,7 @@ public partial class SceneProjectileEffect : ProjectileEffect
 	public override void ResetForReuse()
 	{
 		base.ResetForReuse();
+		_impactGeneration++;
 		_impactStarted = false;
 		_cleanupDone = false;
 		OverrideColor = default;
@@ -157,6 +160,7 @@ public partial class SceneProjectileEffect : ProjectileEffect
 		}
 
 		_impactStarted = true;
+		VfxSimulationManager.Unregister(this);
 		SetProcess(false);
 		// Fire OnFinished at impact tick to match headless projectile timing.
 		NotifyFinishedEarly();
@@ -191,7 +195,11 @@ public partial class SceneProjectileEffect : ProjectileEffect
 		SceneTreeTimer timer = GetTree()?.CreateTimer(delay);
 		if (timer != null)
 		{
-			timer.Timeout += FinishImpact;
+			int generation = _impactGeneration;
+			timer.Timeout += () =>
+			{
+				if (GodotObject.IsInstanceValid(this) && generation == _impactGeneration) FinishImpact();
+			};
 		}
 		else
 		{
@@ -215,22 +223,22 @@ public partial class SceneProjectileEffect : ProjectileEffect
 		base.EndEffect(immediate: true);
 	}
 
-	private static void DisableIndependentMotion(Node node)
+	internal static void DisableIndependentMotion(Node node)
 	{
 		if (node == null || !GodotObject.IsInstanceValid(node)) return;
 
-		if (node.Get("fly_on_ready").VariantType != Variant.Type.Nil)
-			node.Set("fly_on_ready", false);
-		if (node.Get("autostart").VariantType != Variant.Type.Nil)
-			node.Set("autostart", false);
-		if (node.Get("speed").VariantType != Variant.Type.Nil)
-			node.Set("speed", 0f);
-		if (node.Get("velocity").VariantType != Variant.Type.Nil)
-			node.Set("velocity", Vector3.Zero);
-		if (node.Get("travel_speed").VariantType != Variant.Type.Nil)
-			node.Set("travel_speed", 0f);
-		if (node.Get("_flying").VariantType != Variant.Type.Nil)
-			node.Set("_flying", false);
+		if (node.Get(FlyOnReadyKey).VariantType != Variant.Type.Nil)
+			node.Set(FlyOnReadyKey, false);
+		if (node.Get(AutostartKey).VariantType != Variant.Type.Nil)
+			node.Set(AutostartKey, false);
+		if (node.Get(MotionSpeedKey).VariantType != Variant.Type.Nil)
+			node.Set(MotionSpeedKey, 0f);
+		if (node.Get(VelocityKey).VariantType != Variant.Type.Nil)
+			node.Set(VelocityKey, Vector3.Zero);
+		if (node.Get(TravelSpeedKey).VariantType != Variant.Type.Nil)
+			node.Set(TravelSpeedKey, 0f);
+		if (node.Get(FlyingKey).VariantType != Variant.Type.Nil)
+			node.Set(FlyingKey, false);
 
 		if (node is Area3D area)
 		{
@@ -240,9 +248,7 @@ public partial class SceneProjectileEffect : ProjectileEffect
 		if (node is Node3D n3d && n3d.TopLevel)
 			n3d.TopLevel = false;
 
-		foreach (Node child in node.GetChildren())
-		{
-			DisableIndependentMotion(child);
-		}
+		int childCount = node.GetChildCount();
+		for (int i = 0; i < childCount; i++) DisableIndependentMotion(node.GetChild(i));
 	}
 }

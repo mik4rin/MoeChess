@@ -1,7 +1,6 @@
-[gd_scene format=3 uid="uid://d7q9m2k4v8p1c"]
+[gd_scene format=3 uid="uid://dde10nvc1uak"]
 
 [ext_resource type="Script" uid="uid://wyehwfmjvvui" path="res://scripts/Players/player.gd" id="1_script"]
-[ext_resource type="PackedScene" uid="uid://dmd1msgvyqhdp" path="res://assets/characters/player_ahri/ahri.glb" id="2_ahri_scene"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_player"]
 
@@ -27,21 +26,8 @@ shape = SubResource("CapsuleShape3D_player")
 
 [node name="VisualModel" type="Node3D" parent="." unique_id=1821908734]
 
-[node name="AhriModel" parent="VisualModel" unique_id=594457602 instance=ExtResource("2_ahri_scene")]
-
-[node name="Geoset_0" parent="VisualModel/AhriModel/Armature/Skeleton3D" parent_id_path=PackedInt32Array(594457602, 1112507566) index="0" unique_id=1522877309]
-visible = false
-
-[node name="Geoset_1" parent="VisualModel/AhriModel/Armature/Skeleton3D" parent_id_path=PackedInt32Array(594457602, 1112507566) index="1" unique_id=1235736352]
-visible = false
-
-[node name="Geoset_4" parent="VisualModel/AhriModel/Armature/Skeleton3D" parent_id_path=PackedInt32Array(594457602, 1112507566) index="2" unique_id=1745197093]
-visible = false
-
 [node name="BaseRing" type="MeshInstance3D" parent="VisualModel" unique_id=778993038]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015, 0)
 visible = false
 cast_shadow = 0
 mesh = SubResource("CylinderMesh_ring")
-
-[editable path="VisualModel/AhriModel"]

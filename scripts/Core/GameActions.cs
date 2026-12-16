@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 using MoeChess.Players;
 
@@ -222,6 +223,8 @@ public partial class GameActions : GodotObject
     {
         if (!GodotObject.IsInstanceValid(unit) || unit.IsQueuedForDeletion()) return false;
 
+        Vector3 itemReturnPosition = unit.GlobalPosition;
+
         int localId = ResolvePlayerId(unit.OwningPlayerNumber);
 
         // Block selling field units during active combat
@@ -231,6 +234,16 @@ public partial class GameActions : GodotObject
             return false;
 
         var net = MoeChess.Network.NetworkManager.Instance;
+        bool isAnvil = ItemAnvilDefinition.IsAnvil(unit);
+        if (isAnvil)
+        {
+            var owner = PlayerManager.Instance?.GetPlayer(localId);
+            int slot = unit.BenchSlotIndex >= 0 ? unit.BenchSlotIndex : UnitDragController.Instance?.PreDragSlot ?? -1;
+            if (owner == null || unit.OwningPlayerNumber != localId || PlayerManager.Instance.IsSpectatingOnly(localId) || slot < 0
+                || !owner.BenchUnits.Any(entry => entry.BenchSlot == slot && ItemAnvilDefinition.IsAnvil(entry))) return false;
+            if (localId == PlayerManager.Instance.LocalPlayerId && MoeChess.UI.ShopUI.Instance?.HasActiveAnvilOffer == true) return false;
+            if (net is not { IsConnectedToGame: true, IsHost: false } && ItemAnvilService.Instance?.CanOpen(localId) != true) return false;
+        }
         if (net != null && net.IsConnectedToGame && !net.IsHost)
         {
             int slot = unit.BenchSlotIndex;
@@ -274,7 +287,7 @@ public partial class GameActions : GodotObject
             : homeBoard?.PlayerHexField;
 
         // 1. Calculate refund and credit player
-        int refund = unit.GetSellPrice();
+        int refund = isAnvil ? 0 : unit.GetSellPrice();
         if (pLocal != null)
         {
             pLocal.Gold += refund;
@@ -339,7 +352,7 @@ public partial class GameActions : GodotObject
                 if (firstSnap != null) pLocal.SnapshotDeployedUnits.Remove(firstSnap);
             }
 
-            pLocal.CreateBoardSnapshot();
+            if (!IsCombatOngoing(localId)) pLocal.CreateBoardSnapshot();
         }
 
         HexBattleGrid.Instance?.RemoveUnit(unit, localId);
@@ -347,7 +360,7 @@ public partial class GameActions : GodotObject
         // 4. Detach from tree before synchronizing board data
         unit.GetParent()?.RemoveChild(unit);
 
-        ItemInventory.ReturnItems(pLocal, unit.Stats.items);
+        ItemInventory.ReturnItems(pLocal, unit.Stats.items.Select(item => (item, itemReturnPosition)));
 
         // 5. Emit event
         GameplayEvents.EmitUnitSold(localId, unit, refund);
@@ -356,8 +369,9 @@ public partial class GameActions : GodotObject
         NotifyBoardStateChanged(localId);
 
         // 7. Return unit to shared pool & free node
-        MoeChess.Network.NetworkManager.Instance?.ReturnUnitToPool(unit.UnitName, unit.Stats.star_lv);
+        if (!isAnvil) MoeChess.Network.NetworkManager.Instance?.ReturnUnitToPool(unit.UnitName, unit.Stats.star_lv);
         unit.QueueFree();
+		if (isAnvil) ItemAnvilService.Instance?.Open(localId);
 
         return true;
     }
@@ -447,6 +461,7 @@ public partial class GameActions : GodotObject
     // Deploys or moves a unit to a target hex and syncs board state.
     public static bool DeployUnitToHex(UnitBase unit, Vector2I targetHex, bool enforceCap = true)
     {
+        if (ItemAnvilDefinition.IsAnvil(unit)) return false;
         if (unit == null || !GodotObject.IsInstanceValid(unit) || targetHex.X < 0 || targetHex.Y < 0) return false;
 
         int playerId = unit.OwningPlayerNumber;
@@ -497,10 +512,47 @@ public partial class GameActions : GodotObject
         unit.HexCoord = targetHex;
         unit.CurrentState = UnitState.OnField;
         unit.OnDropped(targetPos, false, -1);
+        unit.MarkFieldDeployed();
 
         HexBattleGrid.Instance?.SetUnitAt(targetHex, unit, playerId);
         NotifyBoardStateChanged(playerId);
         return true;
+    }
+
+    public static void EnforceTeamSizeCap(int playerId)
+    {
+        var player = PlayerManager.Instance?.GetPlayer(playerId);
+        if (player == null || !player.IsAlive) return;
+        int cap = player.MaxFieldUnits;
+        int fielded = GetFieldedUnitCount(playerId);
+        if (fielded <= cap) return;
+        if (IsCombatOngoing(playerId))
+        {
+            if (playerId == (PlayerManager.Instance?.LocalPlayerId ?? 1))
+                MoeChess.UI.ShopUI.Instance?.ShowWarning($"Team limit exceeded ({fielded}/{cap}) — extra unit will be benched (or sold if bench is full) after this round.", 6f);
+            return;
+        }
+
+        var actions = new List<string>();
+        while (GetFieldedUnitCount(playerId) > player.MaxFieldUnits)
+        {
+            var victim = UnitBase.GetUnitsForOwner(playerId)
+                .Where(u => GodotObject.IsInstanceValid(u) && !u.IsQueuedForDeletion()
+                    && u.CurrentState == UnitState.OnField && !u.IsSummonedUnit && !ItemAnvilDefinition.IsAnvil(u))
+                .OrderByDescending(u => u.LastDeployedOrder)
+                .ThenByDescending(u => u.HexCoord.X).ThenByDescending(u => u.HexCoord.Y)
+                .FirstOrDefault();
+            if (victim == null) break;
+            string name = victim.UnitName;
+            if (RecallUnitToBench(victim)) actions.Add($"{name} moved to bench");
+            else
+            {
+                if (!SellUnit(victim)) break;
+                actions.Add($"{name} sold (bench full)");
+            }
+        }
+        if (playerId == (PlayerManager.Instance?.LocalPlayerId ?? 1) && actions.Count > 0)
+            MoeChess.UI.ShopUI.Instance?.ShowWarning($"Team limit exceeded ({player.MaxFieldUnits} max): {string.Join(", ", actions)}.", 6f);
     }
 
     // Recalls a field unit to bench (first empty slot if targetSlot < 0).
@@ -559,6 +611,8 @@ public partial class GameActions : GodotObject
     {
         if (unitA == null || unitB == null || !GodotObject.IsInstanceValid(unitA) || !GodotObject.IsInstanceValid(unitB)) return false;
         if (unitA == unitB) return true;
+        if ((ItemAnvilDefinition.IsAnvil(unitA) || ItemAnvilDefinition.IsAnvil(unitB))
+            && (unitA.HexCoord.X >= 0 || unitB.HexCoord.X >= 0)) return false;
 
         int pA = ResolvePlayerId(unitA.OwningPlayerNumber);
         int pB = ResolvePlayerId(unitB.OwningPlayerNumber);

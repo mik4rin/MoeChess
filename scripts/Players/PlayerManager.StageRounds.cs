@@ -9,6 +9,7 @@ using MoeChess.Players;
 public partial class PlayerManager
 {
 	private readonly Dictionary<UnitBase, UnitPlacementData> _stageFieldSnapshots = new();
+	private readonly Dictionary<UnitBase, UnitPlacementData> _unitItemSnapshots = new();
 	private bool _resolvingStageResults;
 
 	public bool HasDeployedVisitorBench(int playerId) => IsPlayerVisitorInMatch(playerId)
@@ -60,6 +61,25 @@ public partial class PlayerManager
 		}
 	}
 
+	public void CaptureUnitItemPlacementReferences(int playerId)
+	{
+		foreach (var unit in _unitItemSnapshots.Keys.Where(unit => !GodotObject.IsInstanceValid(unit) || unit.OwningPlayerNumber == playerId).ToArray())
+			_unitItemSnapshots.Remove(unit);
+		var player = GetPlayer(playerId);
+		var board = GetBoard(playerId);
+		if (player == null || board == null) return;
+		foreach (var saved in player.SnapshotDeployedUnits ?? new())
+		{
+			var unit = board.PlayerHexField?.Call("get_unit_at_hex", saved.HexRow, saved.HexCol).AsGodotObject() as UnitBase;
+			if (unit?.OwningPlayerNumber == playerId) _unitItemSnapshots[unit] = saved;
+		}
+		foreach (var saved in player.SnapshotBenchUnits ?? new())
+		{
+			var unit = board.PlayerBench?.Call("get_unit_at_slot", saved.BenchSlot).AsGodotObject() as UnitBase;
+			if (unit?.OwningPlayerNumber == playerId) _unitItemSnapshots[unit] = saved;
+		}
+	}
+
 	private void CaptureStageSideSnapshots(PlayerData player, Node field, bool visiting)
 	{
 		if (field == null || player?.SnapshotDeployedUnits == null) return;
@@ -79,10 +99,155 @@ public partial class PlayerManager
 			if (!GodotObject.IsInstanceValid(unit)) continue;
 			var live = GameActions.ExtractPlacementDataFromUnit(unit);
 			saved.PersistentStacks = live.PersistentStacks;
+			saved.Items = live.Items;
 			saved.PermanentBonuses = live.PermanentBonuses;
 			saved.KeyedPermanentBonuses = live.KeyedPermanentBonuses;
 			saved.PermanentStatuses = live.PermanentStatuses;
 		}
+	}
+
+	public bool CommitUnitItems(UnitBase unit)
+	{
+		if (!GodotObject.IsInstanceValid(unit)) return false;
+		var items = unit.Stats.items.Where(id => id > 0).ToList();
+		var player = GetPlayer(unit.OwningPlayerNumber);
+		if (player == null) return false;
+		if (unit.CurrentState == UnitState.Benched && unit.BenchSlotIndex >= 0)
+		{
+			int slot = unit.BenchSlotIndex;
+			var benchSnap = FindPlacement(player.SnapshotBenchUnits, d => d.BenchSlot == slot) ?? FindUniquePlacement(player.SnapshotBenchUnits);
+			var liveBenchEntry = FindPlacement(player.BenchUnits, d => d.BenchSlot == slot) ?? FindUniquePlacement(player.BenchUnits);
+			if (_unitItemSnapshots.TryGetValue(unit, out var stableBenchSaved) && stableBenchSaved.BenchSlot >= 0)
+			{
+				stableBenchSaved.BenchSlot = slot;
+				stableBenchSaved.Items = new List<int>(items);
+			}
+			if (benchSnap != null) benchSnap.Items = new List<int>(items);
+			if (liveBenchEntry != null) liveBenchEntry.Items = new List<int>(items);
+			SyncBenchItemMirror(player.Id, unit, slot, items);
+			return benchSnap != null;
+		}
+		if (_stageFieldSnapshots.TryGetValue(unit, out var stageSaved))
+		{
+			stageSaved.Items = new List<int>(items);
+			var home = FindPlacement(player.SnapshotDeployedUnits, d => d.HexRow == stageSaved.HexRow && d.HexCol == stageSaved.HexCol);
+			if (home != null) home.Items = new List<int>(items);
+			var liveHome = FindPlacement(player.DeployedUnits, d => d.HexRow == stageSaved.HexRow && d.HexCol == stageSaved.HexCol);
+			if (liveHome != null) liveHome.Items = new List<int>(items);
+			return true;
+		}
+		if (_unitItemSnapshots.TryGetValue(unit, out var stableSaved))
+		{
+			stableSaved.Items = new List<int>(items);
+			if (stableSaved.BenchSlot < 0)
+			{
+				var snapDeployed = FindPlacement(player.SnapshotDeployedUnits, d => d.HexRow == stableSaved.HexRow && d.HexCol == stableSaved.HexCol);
+				if (snapDeployed != null) snapDeployed.Items = new List<int>(items);
+			}
+			var currentList = stableSaved.BenchSlot >= 0 ? player.BenchUnits : player.DeployedUnits;
+			var current = currentList.FirstOrDefault(d => d.UnitName == stableSaved.UnitName && d.StarLevel == stableSaved.StarLevel
+				&& (stableSaved.BenchSlot >= 0 ? d.BenchSlot == stableSaved.BenchSlot : d.HexRow == stableSaved.HexRow && d.HexCol == stableSaved.HexCol));
+			if (current != null) current.Items = new List<int>(items);
+			if (stableSaved.BenchSlot >= 0) SyncBenchItemMirror(player.Id, unit, stableSaved.BenchSlot, items);
+			return true;
+		}
+		var deployed = FindPlacement(player.SnapshotDeployedUnits, d => d.HexRow == unit.HexCoord.X && d.HexCol == unit.HexCoord.Y);
+		var liveDeployed = FindPlacement(player.DeployedUnits, d => d.HexRow == unit.HexCoord.X && d.HexCol == unit.HexCoord.Y);
+		var bench = FindPlacement(player.SnapshotBenchUnits, d => d.BenchSlot == unit.BenchSlotIndex);
+		var liveBench = FindPlacement(player.BenchUnits, d => d.BenchSlot == unit.BenchSlotIndex);
+		if (unit.CurrentState == UnitState.OnField && deployed == null && liveDeployed == null)
+		{
+			deployed = FindUniquePlacement(player.SnapshotDeployedUnits);
+			liveDeployed = FindUniquePlacement(player.DeployedUnits);
+		}
+		else if (unit.CurrentState == UnitState.Benched && bench == null && liveBench == null)
+		{
+			bench = FindUniquePlacement(player.SnapshotBenchUnits);
+			liveBench = FindUniquePlacement(player.BenchUnits);
+		}
+		if (deployed != null) deployed.Items = new List<int>(items);
+		if (liveDeployed != null) liveDeployed.Items = new List<int>(items);
+		if (bench != null) bench.Items = new List<int>(items);
+		if (liveBench != null) liveBench.Items = new List<int>(items);
+		if (unit.CurrentState == UnitState.Benched && unit.BenchSlotIndex >= 0)
+			SyncBenchItemMirror(player.Id, unit, unit.BenchSlotIndex, items);
+		bool updatedSnapshot = (unit.CurrentState == UnitState.OnField && deployed != null) || (unit.CurrentState == UnitState.Benched && bench != null);
+		return updatedSnapshot;
+
+		void SyncBenchItemMirror(int ownerId, UnitBase edited, int slot, List<int> syncedItems)
+		{
+			var homeUnit = GetBoard(ownerId)?.PlayerBench?.Call("get_unit_at_slot", slot).AsGodotObject() as UnitBase;
+			if (homeUnit != null && homeUnit != edited && GodotObject.IsInstanceValid(homeUnit) && homeUnit.OwningPlayerNumber == ownerId)
+				homeUnit.Stats.SetEquippedItems(syncedItems);
+			if (HasDeployedVisitorBench(ownerId))
+			{
+				var hostBoard = GetBoard(GetMatchForPlayer(ownerId)?.HostPlayerId ?? 0);
+				var visitorUnit = hostBoard?.EnemyBench?.Call("get_unit_at_slot", slot).AsGodotObject() as UnitBase;
+				if (visitorUnit != null && visitorUnit != edited && GodotObject.IsInstanceValid(visitorUnit) && visitorUnit.OwningPlayerNumber == ownerId)
+					visitorUnit.Stats.SetEquippedItems(syncedItems);
+			}
+		}
+
+		UnitPlacementData FindPlacement(List<UnitPlacementData> list, Func<UnitPlacementData, bool> locationMatch) =>
+			list?.FirstOrDefault(d => d.UnitName == unit.UnitName && d.StarLevel == unit.Stats.star_lv && locationMatch(d));
+		UnitPlacementData FindUniquePlacement(List<UnitPlacementData> list)
+		{
+			var matches = list?.Where(d => d.UnitName == unit.UnitName && d.StarLevel == unit.Stats.star_lv).Take(2).ToArray();
+			return matches?.Length == 1 ? matches[0] : null;
+		}
+	}
+
+	public bool TryGetUnitItemAddress(UnitBase unit, out Vector2I hex, out int benchSlot)
+	{
+		hex = new Vector2I(-1, -1);
+		benchSlot = -1;
+		if (!GodotObject.IsInstanceValid(unit) || unit.IsQueuedForDeletion()) return false;
+		if (unit.CurrentState == UnitState.Benched && unit.BenchSlotIndex >= 0)
+		{
+			benchSlot = unit.BenchSlotIndex;
+			return true;
+		}
+		if (_stageFieldSnapshots.TryGetValue(unit, out var saved))
+		{
+			hex = new Vector2I(saved.HexRow, saved.HexCol);
+			return true;
+		}
+		if (_unitItemSnapshots.TryGetValue(unit, out saved) && saved.BenchSlot < 0)
+		{
+			hex = new Vector2I(saved.HexRow, saved.HexCol);
+			return true;
+		}
+		if (unit.CurrentState == UnitState.OnField && unit.HexCoord.X >= 0 && unit.HexCoord.Y >= 0)
+		{
+			hex = unit.HexCoord;
+			return true;
+		}
+		return false;
+	}
+
+	public UnitBase ResolveUnitItemAddress(int owner, Vector2I hex, int benchSlot)
+	{
+		if (benchSlot < 0)
+		{
+			foreach (var (unit, saved) in _stageFieldSnapshots)
+				if (GodotObject.IsInstanceValid(unit) && !unit.IsQueuedForDeletion() && unit.OwningPlayerNumber == owner
+					&& saved.HexRow == hex.X && saved.HexCol == hex.Y) return unit;
+			foreach (var (unit, saved) in _unitItemSnapshots)
+				if (GodotObject.IsInstanceValid(unit) && !unit.IsQueuedForDeletion() && unit.OwningPlayerNumber == owner
+					&& saved.HexRow == hex.X && saved.HexCol == hex.Y) return unit;
+			if (IsInCombatRound)
+			{
+				var match = GetMatchForPlayer(owner);
+				var board = match != null ? GetBoard(match.HostPlayerId) : GetBoard(owner);
+				bool visitor = match != null && match.VisitorPlayerId == owner;
+				var field = visitor ? board?.EnemyHexField : board?.PlayerHexField;
+				int column = visitor ? 8 - hex.Y : hex.Y;
+				var live = field?.Call("get_unit_at_hex", hex.X, column).AsGodotObject() as UnitBase;
+				if (live?.OwningPlayerNumber == owner) return live;
+			}
+			return null;
+		}
+		return null;
 	}
 
 	public void ReturnStageVisitorsHome()
@@ -122,11 +287,12 @@ public partial class PlayerManager
 		if (localReturning)
 		{
 			ReturnHome(immediate: true);
+            MoveAvatarToScoutedBoard(LocalPlayerId, forceReset: true);
 		}
 		else
 		{
 			UpdateCameraForCurrentPOV(immediate: true);
-			MoveAvatarToScoutedBoard(CurrentScoutedPlayerId);
+			MoveAvatarToScoutedBoard(CurrentScoutedPlayerId, forceReset: false);
 		}
 	}
 
@@ -160,17 +326,14 @@ public partial class PlayerManager
 			{
 				if (match.IsFinished) continue;
 				var (home, visitor) = GetLivingStageSides(match.HostPlayerId);
-				bool homeWon = home > 0 && visitor == 0;
-				bool visitorWon = visitor > 0 && home == 0;
-				match.WinnerPlayerId = homeWon ? match.HostPlayerId : visitorWon ? match.VisitorPlayerId : 0;
+				var outcome = StageOutcomeEvaluator.EvaluateMatch(new BoardSideTally(home, visitor),
+					match.HostPlayerId, match.VisitorPlayerId, match.IsGhostMatch, round.Stage, round.IncludesPvp);
+				match.WinnerPlayerId = outcome.WinnerPlayerId;
 				bool realVisitor = match.VisitorPlayerId > 0 && !match.IsGhostMatch;
-				int baseDamage = round.Stage * 2;
-				int homeDamage = visitorWon && round.IncludesPvp ? baseDamage + visitor * 2 : 0;
-				int visitorDamage = homeWon && realVisitor && round.IncludesPvp ? baseDamage + home * 2 : 0;
-				match.DamageDealt = homeDamage + visitorDamage;
+				match.DamageDealt = outcome.HomeDamage + outcome.VisitorDamage;
 				match.IsFinished = true;
-				ApplyStageResult(match.HostPlayerId, homeWon, homeDamage, round.IncludesPvp);
-				if (realVisitor) ApplyStageResult(match.VisitorPlayerId, visitorWon, visitorDamage, round.IncludesPvp);
+				ApplyStageResult(match.HostPlayerId, outcome.HomeWon, outcome.HomeDamage, round.IncludesPvp);
+				if (realVisitor) ApplyStageResult(match.VisitorPlayerId, outcome.VisitorWon, outcome.VisitorDamage, round.IncludesPvp);
 			}
 		}
 		finally
@@ -261,12 +424,12 @@ public partial class PlayerManager
 		if (board?.PlayerHexField == null) return;
 
 		SyncPlayerDataFromBoard(player.Id);
-		if (player.DeployedUnits.Count >= player.Level) return;
+		if (player.DeployedUnits.Count >= player.MaxFieldUnits) return;
 
 		var scene = GetTree().CurrentScene ?? GetTree().Root;
-		while (player.DeployedUnits.Count < player.Level)
+		while (player.DeployedUnits.Count < player.MaxFieldUnits)
 		{
-			int missing = player.Level - player.DeployedUnits.Count;
+			int missing = player.MaxFieldUnits - player.DeployedUnits.Count;
 			player.DeployRandom(Random.Shared, missing, missing);
 			board.DeployHomeUnits(player);
 			// A successful upgrade resyncs the board and can free more field slots.

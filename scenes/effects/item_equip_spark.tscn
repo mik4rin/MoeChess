@@ -1,0 +1,74 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="PackedScene" path="res://assets/effects/hit/hit_spark.tscn" id="1_base"]
+[ext_resource type="Shader" path="res://shaders/item_equip_spark.gdshader" id="2_shader"]
+
+[sub_resource type="ShaderMaterial" id="FlashMaterial"]
+shader = ExtResource("2_shader")
+shader_parameter/shape = 1
+shader_parameter/facing = 0
+shader_parameter/emission_energy = 6.0
+
+[sub_resource type="ShaderMaterial" id="GlowMaterial"]
+shader = ExtResource("2_shader")
+shader_parameter/shape = 0
+shader_parameter/facing = 0
+shader_parameter/emission_energy = 2.0
+shader_parameter/softness = 1.0
+
+[sub_resource type="ShaderMaterial" id="RingMaterial"]
+shader = ExtResource("2_shader")
+shader_parameter/shape = 3
+shader_parameter/facing = 0
+shader_parameter/emission_energy = 4.0
+shader_parameter/ring_width = 0.05
+
+[sub_resource type="ShaderMaterial" id="SparksMaterial"]
+shader = ExtResource("2_shader")
+shader_parameter/shape = 2
+shader_parameter/facing = 1
+shader_parameter/emission_energy = 6.0
+
+[sub_resource type="ShaderMaterial" id="EmbersMaterial"]
+shader = ExtResource("2_shader")
+shader_parameter/shape = 0
+shader_parameter/facing = 0
+shader_parameter/emission_energy = 5.0
+shader_parameter/softness = 0.8
+
+[node name="ItemEquipSpark" instance=ExtResource("1_base")]
+
+[node name="Light" parent="." index="0"]
+visible = false
+light_energy = 0.0
+metadata/vfx_flash = 0.0
+
+[node name="Flash" parent="." index="1"]
+local_coords = true
+material_override = SubResource("FlashMaterial")
+emitting = false
+one_shot = true
+
+[node name="Glow" parent="." index="2"]
+local_coords = true
+material_override = SubResource("GlowMaterial")
+emitting = false
+one_shot = true
+
+[node name="Ring" parent="." index="3"]
+local_coords = true
+material_override = SubResource("RingMaterial")
+emitting = false
+one_shot = true
+
+[node name="Sparks" parent="." index="4"]
+local_coords = true
+material_override = SubResource("SparksMaterial")
+emitting = false
+one_shot = true
+
+[node name="Embers" parent="." index="5"]
+local_coords = true
+material_override = SubResource("EmbersMaterial")
+emitting = false
+one_shot = true

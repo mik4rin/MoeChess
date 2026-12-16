@@ -23,14 +23,14 @@ public class MissileVolleyConfig
 	public DamageType DamageType { get; set; } = DamageType.Magical;
 	public DamageSource DamageSource { get; set; } = DamageSource.Ability;
 
-	public string ProjectileSfx { get; set; } = "sun_crown";
-	public string ImpactSfx { get; set; } = "plasma";
+	public string ProjectileVfx { get; set; } = "sun_crown";
+	public string ImpactVfx { get; set; } = "plasma";
 	public Color ProjectileColor { get; set; } = default;
 	public Color ImpactColor { get; set; } = default;
 	public Vector3 ProjectileScale { get; set; } = Vector3.One;
 	public Vector3 ImpactScale { get; set; } = Vector3.One;
 
-	public SfxHitbox? Hitbox { get; set; }
+	public VfxHitbox? Hitbox { get; set; }
 	public float? HitRadius { get; set; }
 	public float? HitWidth { get; set; }
 	public float? HitHexWidth { get; set; }
@@ -39,12 +39,12 @@ public class MissileVolleyConfig
 	public Color RayColor { get; set; } = default;
 	public float RayScale { get; set; } = 0f;
 
-	public string TrailSfx { get; set; } = "";
-	public Vector3 TrailSfxScale { get; set; } = Vector3.One;
-	public Color TrailSfxColor { get; set; } = default;
-	public StarTrailProfile TrailSfxProfile { get; set; }
+	public string TrailVfx { get; set; } = "";
+	public Vector3 TrailVfxScale { get; set; } = Vector3.One;
+	public Color TrailVfxColor { get; set; } = default;
+	public StarTrailProfile TrailVfxProfile { get; set; }
 
-	public StarExplodeProfile ImpactSfxProfile { get; set; }
+	public StarExplodeProfile ImpactVfxProfile { get; set; }
 
 	public float Speed { get; set; } = 20.0f;
 	public float ArcHeight { get; set; } = 2.0f;
@@ -162,7 +162,7 @@ public static class CombatVolley
 		var seenIds = new HashSet<ulong>();
 		if (ctx != null)
 		{
-			if (ctx.TargetUnit != null && GodotObject.IsInstanceValid(ctx.TargetUnit) && !ctx.TargetUnit.IsDead && seenIds.Add(ctx.TargetUnit.GetInstanceId()))
+			if (ctx.TargetUnit != null && GodotObject.IsInstanceValid(ctx.TargetUnit) && !ctx.TargetUnit.IsDead && (caster == null || (ctx.TargetUnit.BoardId == caster.BoardId && caster.IsEnemyTo(ctx.TargetUnit))) && seenIds.Add(ctx.TargetUnit.GetInstanceId()))
 			{
 				targets.Add(ctx.TargetUnit);
 			}
@@ -170,7 +170,7 @@ public static class CombatVolley
 			{
 				foreach (var u in ctx.AffectedUnits)
 				{
-					if (u != null && GodotObject.IsInstanceValid(u) && !u.IsDead && seenIds.Add(u.GetInstanceId()))
+					if (u != null && GodotObject.IsInstanceValid(u) && !u.IsDead && (caster == null || (u.BoardId == caster.BoardId && caster.IsEnemyTo(u))) && seenIds.Add(u.GetInstanceId()))
 						targets.Add(u);
 				}
 			}
@@ -203,13 +203,13 @@ public static class CombatVolley
 
 	private static void FireSingleMissile(UnitBase caster, UnitBase target, MissileVolleyConfig config, int missileIndex)
 	{
-		string impactSfx = config.ImpactSfx;
-		bool hasImpactSfx = !string.IsNullOrWhiteSpace(impactSfx);
+		string impactVfx = config.ImpactVfx;
+		bool hasImpactVfx = !string.IsNullOrWhiteSpace(impactVfx);
 		Node arenaParent = caster?.GetParent() ?? target?.GetParent();
 
-		var proj = SFX.SpawnProjectile(new SfxOptions
+		var proj = VFX.SpawnProjectile(new VfxOptions
 		{
-			Sfx = config.ProjectileSfx,
+			Vfx = config.ProjectileVfx,
 			Source = caster,
 			Target = target,
 			StartPosition = caster.GetAttachmentWorldPosition(config.StartAttachment),
@@ -227,10 +227,10 @@ public static class CombatVolley
 			ConfigureScene = config.ConfigureScene,
 			TargetLocked = config.TargetLocked,
 			TargetAttachment = config.TargetAttachment,
-			TrailSfx = config.TrailSfx,
-			TrailSfxScale = config.TrailSfxScale,
-			TrailSfxColor = config.TrailSfxColor != default ? config.TrailSfxColor : null,
-			TrailSfxProfile = config.TrailSfxProfile,
+			TrailVfx = config.TrailVfx,
+			TrailVfxScale = config.TrailVfxScale,
+			TrailVfxColor = config.TrailVfxColor != default ? config.TrailVfxColor : null,
+			TrailVfxProfile = config.TrailVfxProfile,
 			RayProfile = config.StarRayProfile,
 			RayColor = config.RayColor != default ? config.RayColor : null,
 			RayScale = config.RayScale
@@ -240,12 +240,12 @@ public static class CombatVolley
 
 		proj.HitUnit += (hitUnit, attacker) =>
 		{
-			if (hasImpactSfx)
+			if (hasImpactVfx)
 			{
-				SFX.SpawnSfx(new SfxOptions
+				VFX.SpawnVfx(new VfxOptions
 				{
-					Route = SfxRoute.Impact,
-					Sfx = impactSfx,
+					Route = VfxRoute.Impact,
+					Vfx = impactVfx,
 					Position = hitUnit.GetAttachmentWorldPosition(config.ImpactAttachment),
 					Color = config.ImpactColor != default ? config.ImpactColor : null,
 					Scale = config.ImpactScale,
@@ -253,10 +253,10 @@ public static class CombatVolley
 					Target = hitUnit,
 					Source = GodotObject.IsInstanceValid(caster) ? caster : null,
 					ScaleOnUnit = true,
-					ScaleRole = SfxUnitRole.Target,
+					ScaleRole = VfxUnitRole.Target,
 					LayerOrder = config.ImpactLayerOrder > 0 ? config.ImpactLayerOrder : config.LayerOrder + 5,
 					ConfigureScene = config.ConfigureScene,
-					ImpactProfile = config.ImpactSfxProfile,
+					ImpactProfile = config.ImpactVfxProfile,
 					RayProfile = config.StarRayProfile,
 					RayColor = config.RayColor != default ? config.RayColor : null,
 					RayScale = config.RayScale,
@@ -275,7 +275,7 @@ public static class CombatVolley
 
 	private static UnitBase GetLivingTarget(List<UnitBase> targets, int index, UnitBase caster, VolleyTargetMode mode)
 	{
-		targets.RemoveAll(t => t == null || !GodotObject.IsInstanceValid(t) || t.IsDead);
+		targets.RemoveAll(t => t == null || !GodotObject.IsInstanceValid(t) || t.IsDead || (caster != null && (t.BoardId != caster.BoardId || !caster.IsEnemyTo(t))));
 
 		if (targets.Count > 0)
 		{

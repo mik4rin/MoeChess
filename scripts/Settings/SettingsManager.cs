@@ -150,6 +150,20 @@ namespace MoeChess.Settings
 			ApplySettings(Current, save: true);
 		}
 
+		public void ApplyShadowPreset(GraphicsPreset preset)
+		{
+			var profile = GetPresetData(preset);
+			var data = Current.Clone();
+
+			data.ShadowMode = profile.ShadowMode;
+			data.DirectionalShadowSize = profile.DirectionalShadowSize;
+			data.SoftShadowQuality = profile.SoftShadowQuality;
+			data.ShadowMaxDistance = profile.ShadowMaxDistance;
+
+			data.Preset = GraphicsPreset.Custom;
+			ApplySettings(data, save: true);
+		}
+
 		public int GetShadowMode() => (int)(Current?.ShadowMode ?? ShadowModeSetting.Dynamic);
 
 		public void SetShadowMode(int mode, bool save = true)
@@ -180,7 +194,6 @@ namespace MoeChess.Settings
 					data.SoftShadowQuality = SoftShadowQualitySetting.Hard;
 					data.ShadowMaxDistance = 35.0f;
 					data.AnisotropicFiltering = 4;
-					data.MipmapBias = 0.0f;
 					data.GlowEnabled = false;
 					data.SsaoEnabled = false;
 					data.SsrEnabled = false;
@@ -205,7 +218,6 @@ namespace MoeChess.Settings
 					data.SoftShadowQuality = SoftShadowQualitySetting.SoftLow;
 					data.ShadowMaxDistance = 45.0f;
 					data.AnisotropicFiltering = 8;
-					data.MipmapBias = 0.0f;
 					data.GlowEnabled = true;
 					data.SsaoEnabled = false;
 					data.SsrEnabled = false;
@@ -229,7 +241,6 @@ namespace MoeChess.Settings
 					data.SoftShadowQuality = SoftShadowQualitySetting.SoftMedium;
 					data.ShadowMaxDistance = 45.0f;
 					data.AnisotropicFiltering = 16;
-					data.MipmapBias = 0.0f;
 					data.GlowEnabled = true;
 					data.SsaoEnabled = true;
 					data.SsrEnabled = false;
@@ -253,7 +264,6 @@ namespace MoeChess.Settings
 					data.SoftShadowQuality = SoftShadowQualitySetting.SoftMedium;
 					data.ShadowMaxDistance = 45.0f;
 					data.AnisotropicFiltering = 16;
-					data.MipmapBias = -0.1f;
 					data.GlowEnabled = true;
 					data.SsaoEnabled = true;
 					data.SsrEnabled = false;
@@ -399,12 +409,13 @@ namespace MoeChess.Settings
 			};
 			viewport.Msaa2D = viewport is SubViewport ? Viewport.Msaa.Disabled : Viewport.Msaa.Msaa4X;
 			viewport.UseTaa = Current.UseTaa;
-			viewport.ScreenSpaceAA = Viewport.ScreenSpaceAAEnum.Disabled;
+			viewport.ScreenSpaceAA = Current.UseFxaa ? Viewport.ScreenSpaceAAEnum.Fxaa : Viewport.ScreenSpaceAAEnum.Disabled;
 			viewport.UseDebanding = true;
 			viewport.CanvasItemDefaultTextureFilter = Viewport.DefaultCanvasItemTextureFilter.LinearWithMipmaps;
 
 			MaterialQualityManager.ApplyToViewport(viewport, Current.CharacterVfxQuality);
 		}
+
 
 		private void ApplySceneLightingAndShadows()
 		{
@@ -448,7 +459,7 @@ namespace MoeChess.Settings
 
 			d.Msaa3D = (MsaaSetting)(int)config.GetValue(SectionName, "msaa_3d", (int)MsaaSetting.Msaa4x);
 			d.UseTaa = (bool)config.GetValue(SectionName, "use_taa", false);
-			d.UseFxaa = (bool)config.GetValue(SectionName, "use_fxaa", false);
+			d.UseFxaa = (bool)config.GetValue(SectionName, "use_fxaa", d.Preset != GraphicsPreset.Low);
 
 			CharacterVfxQualitySetting defaultCharVfx = d.Preset switch
 			{
@@ -474,7 +485,8 @@ namespace MoeChess.Settings
 			d.ShadowMaxDistance = (float)config.GetValue(SectionName, "shadow_max_distance", 45.0f);
 
 			d.AnisotropicFiltering = (int)config.GetValue(SectionName, "anisotropic_filtering", 16);
-			d.MipmapBias = (float)config.GetValue(SectionName, "mipmap_bias", 0.0f);
+			if (d.UseTaa) d.Msaa3D = MsaaSetting.Off;
+			if (d.UseTaa || d.Msaa3D != MsaaSetting.Off) d.UseFxaa = false;
 
 			d.GlowEnabled = (bool)config.GetValue(SectionName, "glow_enabled", true);
 			d.SsaoEnabled = (bool)config.GetValue(SectionName, "ssao_enabled", true);
@@ -520,7 +532,8 @@ namespace MoeChess.Settings
 			config.SetValue(SectionName, "shadow_max_distance", Current.ShadowMaxDistance);
 
 			config.SetValue(SectionName, "anisotropic_filtering", Current.AnisotropicFiltering);
-			config.SetValue(SectionName, "mipmap_bias", Current.MipmapBias);
+			if (config.HasSectionKey(SectionName, "texture_filter"))
+				config.EraseSectionKey(SectionName, "texture_filter");
 
 			config.SetValue(SectionName, "glow_enabled", Current.GlowEnabled);
 			config.SetValue(SectionName, "ssao_enabled", Current.SsaoEnabled);
@@ -631,7 +644,6 @@ namespace MoeChess.Settings
 
 		// Textures
 		public int AnisotropicFiltering { get; set; } = 16; // 0, 2, 4, 8, 16
-		public float MipmapBias { get; set; } = 0.0f;
 
 		// Effects & Post-Processing
 		public bool GlowEnabled { get; set; } = true;

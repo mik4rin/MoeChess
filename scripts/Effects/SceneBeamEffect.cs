@@ -8,9 +8,40 @@ public partial class SceneBeamEffect : BeamEffect3D
 	public Action<Node3D> SceneConfigurator { get; set; }
 	public Node3D CustomVisual => _customVisual;
 
+	private static readonly StringName TargetOffsetKey = "target_offset";
+	private bool _hasTargetOffset;
+	private static readonly StringName AimAtKey = "aim_at";
+	private bool _hasAimAt;
+	private static readonly StringName SetTargetPointKey = "set_target_point";
+	private bool _hasSetTargetPoint;
+	private static readonly StringName AimKey = "_aim";
+	private bool _hasAim;
+	private static readonly StringName UpdateVisualsKey = "_update_visuals";
+	private bool _hasUpdateVisuals;
+
 	private Node3D _customVisual;
 	private bool _hasHit;
 	private bool _pendingFireOnce;
+	private bool _visualsStartedForSpawn;
+	private int _beamReleaseGen;
+
+	public override string GetPoolKey() => ScenePath ?? "";
+
+	public override void ResetForReuse()
+	{
+		base.ResetForReuse();
+		_hasHit = false;
+		_pendingFireOnce = false;
+		_visualsStartedForSpawn = false;
+		SceneConfigurator = null;
+		_beamReleaseGen++;
+		if (_customVisual != null && GodotObject.IsInstanceValid(_customVisual))
+		{
+			if (_customVisual.HasMethod("clear_target")) _customVisual.Call("clear_target");
+			if (_customVisual.HasMethod("stop")) _customVisual.Call("stop");
+			_customVisual.Visible = false;
+		}
+	}
 
 	public void fire_once()
 	{
@@ -79,9 +110,9 @@ public partial class SceneBeamEffect : BeamEffect3D
 	{
 		if (_customVisual == null || !GodotObject.IsInstanceValid(_customVisual))
 		{
-			if (!string.IsNullOrWhiteSpace(ScenePath) && ResourceLoader.Exists(ScenePath))
+			if (MoeChess.Common.ResourceCache.Exists(ScenePath))
 			{
-				PackedScene scene = SFX.LoadCachedScene(ScenePath);
+				PackedScene scene = VFX.LoadCachedScene(ScenePath);
 				if (scene != null)
 				{
 					_customVisual = scene.Instantiate<Node3D>();
@@ -106,21 +137,7 @@ public partial class SceneBeamEffect : BeamEffect3D
 						}
 
 						AddChild(_customVisual);
-
-						// Configure custom scene after entering tree so _ready has run
-						SceneConfigurator?.Invoke(_customVisual);
-
-						if (_pendingFireOnce && _customVisual.HasMethod("fire_once"))
-						{
-							_customVisual.Call("fire_once");
-						}
-
-						// Call play() if custom beam hasn't started yet
-						bool isFiring = _customVisual.HasMethod("is_firing") && (bool)_customVisual.Call("is_firing");
-						if (!isFiring && !_pendingFireOnce && _customVisual.HasMethod("play"))
-						{
-							_customVisual.Call("play");
-						}
+						CacheAimCapabilities();
 					}
 				}
 			}
@@ -128,34 +145,57 @@ public partial class SceneBeamEffect : BeamEffect3D
 
 		if (_customVisual != null && GodotObject.IsInstanceValid(_customVisual))
 		{
-			_customVisual.Visible = true;
 			UpdateBeamAim();
+			if (!_visualsStartedForSpawn)
+			{
+				_visualsStartedForSpawn = true;
+				// Configure custom scene after entering tree so _ready has run
+				if (SceneConfigurator != null)
+				{
+					SceneConfigurator.Invoke(_customVisual);
+					UpdateBeamAim();
+				}
+
+				if (_pendingFireOnce && _customVisual.HasMethod("fire_once"))
+				{
+					_customVisual.Call("fire_once");
+					_pendingFireOnce = false;
+				}
+
+				else if (_customVisual.HasMethod("play"))
+				{
+					_customVisual.Call("play");
+				}
+			}
+
+			_customVisual.Visible = true;
 		}
+	}
+
+	private void CacheAimCapabilities()
+	{
+		_hasTargetOffset = _customVisual.Get(TargetOffsetKey).VariantType != Godot.Variant.Type.Nil;
+		_hasAimAt = _customVisual.HasMethod(AimAtKey);
+		_hasSetTargetPoint = _customVisual.HasMethod(SetTargetPointKey);
+		_hasAim = _customVisual.HasMethod(AimKey);
+		_hasUpdateVisuals = _customVisual.HasMethod(UpdateVisualsKey);
 	}
 
 	public void UpdateBeamAim()
 	{
 		// Track live source & target positions
-		if (SourceNode != null && GodotObject.IsInstanceValid(SourceNode))
+		if (SourceNode != null && GodotObject.IsInstanceValid(SourceNode) && !SourceNode.IsQueuedForDeletion()
+			&& (SourceNode is not UnitBase srcU || !srcU.IsDead))
 		{
-			if (SourceNode is UnitBase srcU && srcU.Stats != null && srcU.Stats.IsDead)
-			{
-				if (!_isEnding) EndEffect(immediate: false);
-				return;
-			}
 			SourcePos = SourceNode is UnitBase srcUnit
 				? srcUnit.GetAttachmentWorldPosition(SourceAttachment)
 				: ((SourceNode.IsInsideTree() ? SourceNode.GlobalPosition : SourceNode.Position) + new Vector3(0, 1.0f, 0));
 			if (IsInsideTree()) GlobalPosition = SourcePos;
 		}
 
-		if (TargetNode != null && GodotObject.IsInstanceValid(TargetNode))
+		if (TargetNode != null && GodotObject.IsInstanceValid(TargetNode) && !TargetNode.IsQueuedForDeletion()
+			&& (TargetNode is not UnitBase tgtU || !tgtU.IsDead))
 		{
-			if (TargetNode is UnitBase tgtU && tgtU.Stats != null && tgtU.Stats.IsDead)
-			{
-				if (!_isEnding) EndEffect(immediate: false);
-				return;
-			}
 			TargetPos = TargetNode is UnitBase tgtUnit
 				? tgtUnit.GetAttachmentWorldPosition(TargetAttachment)
 				: ((TargetNode.IsInsideTree() ? TargetNode.GlobalPosition : TargetNode.Position) + new Vector3(0, 1.0f, 0));
@@ -190,28 +230,28 @@ public partial class SceneBeamEffect : BeamEffect3D
 			if (TargetNode != null && GodotObject.IsInstanceValid(TargetNode))
 			{
 				Vector3 currentOffset = TargetPos - (TargetNode.IsInsideTree() ? TargetNode.GlobalPosition : TargetNode.Position);
-				if (_customVisual.Get("target_offset").VariantType != Godot.Variant.Type.Nil)
+				if (_hasTargetOffset)
 				{
-					_customVisual.Set("target_offset", currentOffset);
+					_customVisual.Set(TargetOffsetKey, currentOffset);
 				}
 			}
 
-			if (_customVisual.HasMethod("aim_at"))
+			if (_hasAimAt)
 			{
-				_customVisual.Call("aim_at", TargetPos);
+				_customVisual.Call(AimAtKey, TargetPos);
 			}
-			else if (_customVisual.HasMethod("set_target_point"))
+			else if (_hasSetTargetPoint)
 			{
-				_customVisual.Call("set_target_point", TargetPos);
+				_customVisual.Call(SetTargetPointKey, TargetPos);
 			}
 
-			if (_customVisual.HasMethod("_aim"))
+			if (_hasAim)
 			{
-				_customVisual.Call("_aim");
+				_customVisual.Call(AimKey);
 			}
-			if (_customVisual.HasMethod("_update_visuals"))
+			if (_hasUpdateVisuals)
 			{
-				_customVisual.Call("_update_visuals", 0.0f);
+				_customVisual.Call(UpdateVisualsKey, 0.0f);
 			}
 		}
 	}
@@ -221,22 +261,11 @@ public partial class SceneBeamEffect : BeamEffect3D
 		if (_isEnding || IsFinished) return;
 		_elapsed += dt;
 
-		if (SourceNode is UnitBase srcU && GodotObject.IsInstanceValid(srcU) && srcU.Stats?.IsDead == true)
-		{
-			EndEffect(immediate: false);
-			return;
-		}
-		if (TargetNode is UnitBase tgtU && GodotObject.IsInstanceValid(tgtU) && tgtU.Stats?.IsDead == true)
-		{
-			EndEffect(immediate: false);
-			return;
-		}
-
-		Vector3 logicalSrc = SourceNode is UnitBase sU && GodotObject.IsInstanceValid(sU)
-			? (sU.IsInsideTree() ? sU.GlobalPosition : sU.Position) + Vector3.Up
+		Vector3 logicalSrc = SourceNode is UnitBase sU && GodotObject.IsInstanceValid(sU) && !sU.IsQueuedForDeletion() && !sU.IsDead
+			? LogicalAttachment(sU, SourceAttachment)
 			: SourcePos;
-		Vector3 logicalTgt = TargetNode is UnitBase tU && GodotObject.IsInstanceValid(tU)
-			? (tU.IsInsideTree() ? tU.GlobalPosition : tU.Position) + Vector3.Up
+		Vector3 logicalTgt = TargetNode is UnitBase tU && GodotObject.IsInstanceValid(tU) && !tU.IsQueuedForDeletion() && !tU.IsDead
+			? LogicalAttachment(tU, TargetAttachment)
 			: TargetPos;
 
 		float dist = Mathf.Max(0.5f, (logicalTgt - logicalSrc).Length());
@@ -260,7 +289,7 @@ public partial class SceneBeamEffect : BeamEffect3D
 		if (_isEnding) return;
 
 		UpdateBeamAim();
-		if (SfxSimulationManager.IsSimulationActive)
+		if (VfxSimulationManager.IsSimulationActive)
 		{
 			return;
 		}
@@ -287,20 +316,21 @@ public partial class SceneBeamEffect : BeamEffect3D
 
 	public override void EndEffect(bool immediate = false)
 	{
-		SfxSimulationManager.UnregisterBeam(this);
-		if (_isEnding) return;
+		if (_isEnding)
+		{
+			if (immediate && HasPendingFinish) { CancelPendingFinish(); FinishSceneBeam(immediate: true); }
+			return;
+		}
+		VfxSimulationManager.UnregisterBeam(this);
 		_isEnding = true;
 		SetProcess(false);
 		if (!immediate && _elapsed < 0.22f)
 		{
 			float remaining = 0.22f - _elapsed;
-			GetTree()?.CreateTimer(remaining).Connect(SceneTreeTimer.SignalName.Timeout, Callable.From(() =>
+			DelayFinish(remaining, () =>
 			{
-				if (GodotObject.IsInstanceValid(this))
-				{
-					FinishSceneBeam(immediate: false);
-				}
-			}));
+				if (GodotObject.IsInstanceValid(this)) FinishSceneBeam(immediate: false);
+			});
 			return;
 		}
 		FinishSceneBeam(immediate);
@@ -308,19 +338,32 @@ public partial class SceneBeamEffect : BeamEffect3D
 
 	private void FinishSceneBeam(bool immediate)
 	{
-		if (!_hasHit)
+		if (!immediate && !_hasHit)
 		{
 			_hasHit = true;
 			InvokeHitTarget(TargetNode);
 		}
 
+		NotifyFinishedEarly();
+		VfxSimulationManager.UnregisterBeam(this);
+		SetProcess(false);
+
 		if (immediate)
 		{
-			base.EndEffect(immediate: true);
-			QueueFree();
+			if (_customVisual != null && GodotObject.IsInstanceValid(_customVisual) && _customVisual.HasMethod("stop"))
+			{
+				_customVisual.Call("stop");
+			}
+			SetPhysicsProcess(false);
+			OnFinished = null;
+			if (AutoFreeOnEnd)
+			{
+				VFX.ReleaseEffect(this);
+			}
 			return;
 		}
 
+		int gen = _beamReleaseGen;
 		if (_customVisual != null && GodotObject.IsInstanceValid(_customVisual))
 		{
 			if (_customVisual.HasMethod("stop"))
@@ -335,15 +378,15 @@ public partial class SceneBeamEffect : BeamEffect3D
 		{
 			timer.Timeout += () =>
 			{
-				if (GodotObject.IsInstanceValid(this))
+				if (GodotObject.IsInstanceValid(this) && !IsPooled && _beamReleaseGen == gen)
 				{
-					QueueFree();
+					VFX.ReleaseEffect(this);
 				}
 			};
 		}
 		else
 		{
-			QueueFree();
+			VFX.ReleaseEffect(this);
 		}
 	}
 

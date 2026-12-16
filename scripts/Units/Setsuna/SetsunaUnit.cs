@@ -1,5 +1,4 @@
-using System;
-using System.Collections.Generic;
+using System.Linq;
 using Godot;
 
 public partial class SetsunaUnit : ChampionUnit
@@ -18,19 +17,21 @@ public partial class SetsunaUnit : ChampionUnit
 		base.OnAbilityCast(ctx);
 		var caster = ctx.SourceUnit ?? this;
 		var target = ctx.TargetUnit;
-		if (target == null) return;
 
-		SFX.PlayOnUnit(caster, "orbital_slash", "weapon", 0.8f, new SfxOptions
-		{
-			Route = SfxRoute.Orbital
-		});
+		VFX.PlayOnUnit(caster, "slash_steel", "weapon", 0.8f);
 
 		AddDelayedAction(0.3f, () =>
 		{
-			if (target != null && GodotObject.IsInstanceValid(target) && !target.IsDead)
+			var hitTarget = target;
+			if (hitTarget == null || !GodotObject.IsInstanceValid(hitTarget) || hitTarget.IsQueuedForDeletion()
+				|| hitTarget.IsDead || hitTarget.CurrentState != UnitState.OnField || !caster.IsEnemyTo(hitTarget))
 			{
-				SFX.PlayOnUnit(target, "slash", "chest", 1.0f);
+				hitTarget = caster.FindTargets(1, enemiesOnly: true, maxDistance: 2.5f * 2.85f).FirstOrDefault();
 			}
+
+			if (hitTarget == null) return;
+			VFX.PlayOnUnit(hitTarget, "slash", "chest", 1.0f);
+			DealAbilityDamage(hitTarget, SetsunaAbility.CalculateDamage(caster), DamageType.Physical);
 		});
 	}
 }
@@ -76,25 +77,30 @@ public class SetsunaAbility : UnitAbilityDefinition
 {
 	public const int AbilityId = 102;
 
+	public static float CalculateDamage(UnitBase caster)
+	{
+		int star = UnitBase.GetLevel(caster);
+		float baseDmg = 150f * star + (caster?.AP ?? 0f);
+		float adBonus = (caster?.AD ?? 0f) * star;
+		return (baseDmg + adBonus) * (caster?.Stats?.dmg_multiplier ?? 1f);
+	}
+
+	public override string FormatDescription(string template = null, UnitBase unit = null)
+	{
+		string damage = unit != null ? $"({Mathf.RoundToInt(CalculateDamage(unit))})" : "(150/300/450)";
+		return base.FormatDescription(template, unit)
+			.Replace("{damage}", $"[color=#ff7777]{damage}[/color]")
+			.Replace("{damage_type}", "[color=#ff7777]physical damage[/color]");
+	}
+
 	public SetsunaAbility()
 	{
 		Id = AbilityId;
 		Name = "Crescent Slash";
 		Description = "Slashes target in a swift arc dealing {damage} {damage_type} that can critically strike.";
-		TargetType = "targeted_aoe";
-		CanCrit = true;
+		RequiresTarget = true;
 		Range = 2.5f;
 		CastTime = 0.8f;
-		IsDamagingAbility = true;
-		DamageType = DamageType.Physical;
-		BaseDamage = 150;
-		ScaleBaseDamageWithStar = true;
-		TargetLimit = 1;
-		AdRatio = 1.0f;
-
-		// SFX Configuration
 		Icon = "setsuna.png";
-		ImpactDelay = 0.3f;
-		ImpactTrigger = "delay";
 	}
 }

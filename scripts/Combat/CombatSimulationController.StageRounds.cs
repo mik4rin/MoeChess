@@ -1,9 +1,36 @@
+using System.Collections.Generic;
 using Godot;
+using MoeChess.Shards;
 using MoeChess.Combat;
 using MoeChess.Network;
 
 public partial class CombatSimulationController
 {
+    public void SkipOngoingRoundTimer()
+    {
+        if (IsStageNetworkClient()) return;
+        if (IsStageLoopActive)
+        {
+            switch (_stagePhase)
+            {
+                case MatchRoundPhase.Planning: _stagePlanningTime = 0f; break;
+                case MatchRoundPhase.Transition: _countdownTimer = 0f; break;
+                case MatchRoundPhase.Combat:
+                case MatchRoundPhase.Overtime: StartStageResults(hasCombat: true); break;
+                case MatchRoundPhase.Results: _postCombatTimer = 0f; break;
+            }
+            RefreshStageStatus();
+            GameChatLog.Log($"[DEBUG] Skipped {_stagePhase} timer.");
+        }
+        else if (_isSimulating)
+        {
+            if (!_isCombatPhase && !_isPostCombatPhase) _countdownTimer = 0f;
+            else if (_isCombatPhase) EndCombatToPostCombatPhase();
+            else if (_isPostCombatPhase) _postCombatTimer = 0f;
+            GameChatLog.Log("[DEBUG] Skipped ongoing simulation timer.");
+        }
+    }
+
 	private const float ReturnHomeTimeRemaining = 3f;
 	private MatchRoundDefinition _stageRound;
 	private MatchRoundPhase _stagePhase;
@@ -12,6 +39,7 @@ public partial class CombatSimulationController
 	private Button _stageStartButton;
 	private Label _stageStatusLabel;
 	private int _stageStatusSecond = -1;
+	private readonly Dictionary<int, BoardSideTally> _stageBoardTallies = new();
 
 	public bool IsStageLoopActive => _stagePhase != MatchRoundPhase.Inactive;
 	public bool IsStageBoardRestored => _stageBoardsRestored;
@@ -86,6 +114,8 @@ public partial class CombatSimulationController
 		if (!IsOpeningStage) CombineStageUnits();
 		pm.PrepareStageRound(round, awardEconomy, awardGold);
 		if (IsOpeningStage) CombineStageUnits();
+		if (awardEconomy) ShardService.Instance?.OnPlanningRoundStarted(round);
+		if (round.IncludesShardSelection) ShardService.Instance?.BeginShardSelectionRound(round);
 
 		var network = NetworkManager.Instance;
 		network?.BroadcastStagePlanning(pm.CurrentRound, round.Stage, round.Round, _stagePlanningTime);
@@ -115,6 +145,7 @@ public partial class CombatSimulationController
 		if (isNetworkClient || _stagePlanningTime > 0f) return true;
 
 		UnitDragController.Instance?.CancelDrag();
+		ShardService.Instance?.ForceResolveAllPending();
 		CombineStageUnits();
 		if (!_stageRound.IncludesPvp && _stageRound.NeutralEnemyCount == 0)
 		{
@@ -135,22 +166,28 @@ public partial class CombatSimulationController
 	{
 		var pm = PlayerManager.Instance;
 		if (pm == null) return;
+		_stageBoardTallies.Clear();
 		bool ongoing = false;
 		foreach (var match in pm.CurrentMatches)
 		{
-			var (home, visitor) = pm.GetLivingStageSides(match.HostPlayerId);
-			if (home > 0 && visitor > 0)
+			if (!_stageBoardTallies.TryGetValue(match.HostPlayerId, out var tally))
+			{
+				var (home, visitor) = pm.GetLivingStageSides(match.HostPlayerId);
+				tally = new BoardSideTally(home, visitor);
+				_stageBoardTallies[match.HostPlayerId] = tally;
+			}
+			if (tally.IsOngoing)
 			{
 				ongoing = true;
 				continue;
 			}
 
-			if (home == 0 && visitor == 0) continue;
+			if (!tally.HomeWon && !tally.VisitorWon) continue;
 			var units = UnitBase.GetUnitsForBoard(match.HostPlayerId);
 			for (int i = 0; i < units.Count; i++)
 			{
 				var unit = units[i];
-				if (PlayerManager.IsLivingStageUnit(unit) && unit.IsEnemyUnit == (visitor > 0))
+				if (PlayerManager.IsLivingStageUnit(unit) && unit.IsEnemyUnit == tally.VisitorWon)
 					unit.CombatAI?.DeclareVictory();
 			}
 		}
@@ -194,7 +231,7 @@ public partial class CombatSimulationController
 	{
 		MoeChess.Combat.Determinism.CombatTickScheduler.Clear();
 		CombatProjectile.ClearAll();
-		SFX.FinishCombatSfx(GetTree(), holdRoundAuras: true);
+		VFX.FinishCombatVfx(GetTree(), holdRoundAuras: true);
 		foreach (var unit in UnitBase.AllUnits)
 		{
 			if (GodotObject.IsInstanceValid(unit) && !unit.IsQueuedForDeletion() && unit.CurrentState == UnitState.OnField)
@@ -207,7 +244,7 @@ public partial class CombatSimulationController
 
 	private void CleanupStageCombat()
 	{
-		SFX.FinishCombatSfx(GetTree());
+		VFX.FinishCombatVfx(GetTree());
 		SynergyManager.UnlockCombatSynergies();
 		var units = UnitBase.AllUnits;
 		for (int i = 0; i < units.Count; i++)
@@ -305,6 +342,7 @@ public partial class CombatSimulationController
 
 	public void ResetStageLoop()
 	{
+		ShardService.Instance?.Clear();
 		if (IsStageLoopActive && PlayerManager.Instance is { IsInCombatRound: true } pm)
 		{
 			StopStageCombatActions();
@@ -343,6 +381,9 @@ public partial class CombatSimulationController
 
 	private void SetStagePhase(MatchRoundPhase phase, bool combine = true)
 	{
+		bool wasCombat = _stagePhase is MatchRoundPhase.Combat or MatchRoundPhase.Overtime;
+		bool isCombat = phase is MatchRoundPhase.Combat or MatchRoundPhase.Overtime;
+		if (wasCombat != isCombat || phase == MatchRoundPhase.Inactive) _stageBoardTallies.Clear();
 		_stagePhase = phase;
 		_stageStatusSecond = -1;
 		RefreshStageStatus();
@@ -379,7 +420,7 @@ public partial class CombatSimulationController
 		string roundName = _stageRound.RoundType switch
 		{
 			MatchRoundType.NeutralEnemies => $"{_stageRound.NeutralEnemyCount} Neutral Enemies",
-			MatchRoundType.AugmentSelection => "Augment Selection (placeholder) + PvP",
+			MatchRoundType.ShardSelection => "Shard Selection + PvP",
 			MatchRoundType.Carousel => "Carousel (placeholder)",
 			MatchRoundType.SpecialEvent => "Special Event (placeholder)",
 			_ => "PvP"
@@ -388,8 +429,12 @@ public partial class CombatSimulationController
 		var pm = PlayerManager.Instance;
 		if (_isCombatPhase && pm?.GetMatchForPlayer(pm.LocalPlayerId) is { } match)
 		{
-			var (home, visitor) = pm.GetLivingStageSides(match.HostPlayerId);
-			if (home == 0 || visitor == 0) status = $"Standby ({status})";
+			if (!_stageBoardTallies.TryGetValue(match.HostPlayerId, out var tally))
+			{
+				var (home, visitor) = pm.GetLivingStageSides(match.HostPlayerId);
+				tally = new BoardSideTally(home, visitor);
+			}
+			if (tally.IsStandby) status = $"Standby ({status})";
 		}
 		_stageStatusLabel.Text = $"Stage {_stageRound.Stage}-{_stageRound.Round}   {phaseName}   |   {roundName}   |   {status} {second}s";
 	}

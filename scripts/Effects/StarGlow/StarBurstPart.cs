@@ -1,6 +1,6 @@
 using Godot;
 
-// One-shot explosion-star particle emitter used by the standalone explode SFX.
+// One-shot explosion-star particle emitter used by the standalone explode VFX.
 public partial class StarBurstPart : GpuParticles3D
 {
 	private StarExplodeProfile _profile = new();

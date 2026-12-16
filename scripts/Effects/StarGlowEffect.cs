@@ -1,6 +1,6 @@
 using Godot;
 
-// Main-star SFX scene; trail and explosion stars compose separately.
+// Main-star VFX scene; trail and explosion stars compose separately.
 public partial class StarGlowEffect : SpecialEffect
 {
 	public const string ScenePath = "res://scenes/effects/star_glow.tscn";

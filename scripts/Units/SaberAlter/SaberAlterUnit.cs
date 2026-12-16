@@ -22,7 +22,7 @@ public partial class SaberAlterUnit : ChampionUnit
 		
 		if (target == null) return;
 
-		// Delay to match animation before firing SFX
+		// Delay to match animation before firing VFX
 		AddDelayedAction(1.15f, () =>
 		{
 			if (!SpecialEffect.IsValidAliveTarget(target)) return;
@@ -32,19 +32,19 @@ public partial class SaberAlterUnit : ChampionUnit
 			aimDir.Y = 0f;
 			aimDir = aimDir.LengthSquared() > 0.0001f
 				? aimDir.Normalized()
-				: SfxSpawnOffset.GetUnitForward(caster, keepLevel: true);
+				: VfxSpawnOffset.GetUnitForward(caster, keepLevel: true);
 
-			var magicwave = SFXSystem.FireSkillshot(
+			var magicwave = VFXSystem.FireSkillshot(
 				source: caster,
-				targetPoint: SfxTargetPoint.TowardHexes(target, 10f),
-				sfx: "black_magic_wave",
-				options: new SfxOptions
+				targetPoint: VfxTargetPoint.TowardHexes(target, 10f),
+				vfx: "black_magic_wave",
+				options: new VfxOptions
 				{
 					StartPosition = caster.GlobalPosition + aimDir * 1.25f + new Vector3(0f, 1.85f, 0f),
 					ProjectileSpeed = 5f,
-					SfxRotation = new Vector3(0f, 0f, 90f),
+					VfxRotation = new Vector3(0f, 0f, 90f),
 					Scale = new Vector3(1.15f, 1.0f, 1.2f),
-					Hitbox = SfxHitbox.Box(width: 3.3f, height: 0.75f, length: 2.2f)
+					Hitbox = VfxHitbox.Box(width: 3.3f, height: 0.75f, length: 2.2f)
 				}
 			);
 			if (magicwave == null) return;
@@ -52,15 +52,15 @@ public partial class SaberAlterUnit : ChampionUnit
 			// Check for collision
 			magicwave.HitUnit += (hitUnit, attacker) =>
 			{
-				// On impact SFX and dmg
-				SFX.PlayOnUnit(hitUnit, "black_magic_wave_impact", new SfxOptions
+				// On impact VFX and dmg
+				VFX.PlayOnUnit(hitUnit, "black_magic_wave_impact", new VfxOptions
 				{
 					Attachment = "chest",
 					Scale = Vector3.One * 0.5f
 				});
 
 				hitUnit.TakeDamage(
-					rawDamage: 200,
+					rawDamage: 200f * (attacker?.Stats?.dmg_multiplier ?? 1f),
 					damageType: DamageType.TrueDamage,
 					unitSource: attacker,
 					damageSource: DamageSource.Ability
@@ -112,22 +112,22 @@ public class SaberAlterAbility : UnitAbilityDefinition
 {
 	public const int AbilityId = 105;
 
+	public override string FormatDescription(string template = null, UnitBase unit = null)
+	{
+		int dmg = Mathf.RoundToInt(200f * (unit?.Stats?.dmg_multiplier ?? 1f));
+		return base.FormatDescription(template, unit)
+			.Replace("{damage}", $"[b][color=white]{dmg}[/color][/b]")
+			.Replace("{damage_type}", "[b][color=white]true damage[/color][/b]");
+	}
+
 	public SaberAlterAbility()
 	{
 		Id = AbilityId;
 		Name = "Excalibur Morgan";
 		Description = "Releases an overwhelming wave of darkened holy sword energy dealing {damage} {damage_type}, devastating the front line.";
-		TargetType = "targeted_aoe";
-		CanCrit = false;
+		RequiresTarget = true;
 		Range = 4.0f;
 		CastTime = 2f;
-		IsDamagingAbility = false;
-		DamageType = DamageType.None;
-		TargetLimit = 99;
-
-		// SFX Configuration
 		Icon = "saber.jpg";
-		ImpactDelay = 0.45f;
-		ImpactTrigger = "delay";
 	}
 }

@@ -1,6 +1,6 @@
 using Godot;
 
-// Continuous trail-star particle emitter used by the standalone trail SFX.
+// Continuous trail-star particle emitter used by the standalone trail VFX.
 public partial class StarTrailPart : GpuParticles3D
 {
 	private StarTrailProfile _profile = new();

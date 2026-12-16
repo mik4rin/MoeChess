@@ -17,8 +17,7 @@ public enum UnitEvent
 }
 
 // Trigger context passed to unit trigger conditions and actions.
-[GlobalClass]
-public partial class TriggerContext : GodotObject
+public class TriggerContext
 {
 	public TriggerContext() { }
 	public UnitBase TriggerUnit { get; set; }
@@ -65,6 +64,9 @@ public partial class TriggerContext : GodotObject
 	public bool IsProc => DamageSource == DamageSource.Proc;
 	public bool IsDot => DamageSource == DamageSource.Dot;
 	public bool IsItem => DamageSource == DamageSource.Item;
+	public ItemEffectIdentity? ItemEffect { get; } = ItemEffectEngine.CurrentDamageIdentity;
+	public bool IsItemPassive => IsItem && ItemEffect is { Kind: ItemEffectKind.Passive };
+	public bool IsItemActive => IsItem && ItemEffect is { Kind: ItemEffectKind.Active };
 	public bool IsReflect => DamageSource == DamageSource.Reflect;
 	public DamageSource damageSource { get => DamageSource; set => DamageSource = value; }
 
@@ -264,17 +266,17 @@ public partial class TriggerContext : GodotObject
 	public void Sleep(float seconds, [System.Runtime.CompilerServices.CallerMemberName] string key = "") =>
 		TriggerUnit?.TriggerSleep(seconds, key);
 
-	// SFX Actions
-	public SpecialEffect SpawnSfxOnTarget(string sfx, string attachment = "chest", float duration = 1.0f, Vector3 offset = default, Vector3 rotation = default, bool noDuration = false, string id = null, bool follow = true, bool loop = true, bool mui = false, float anim_spd = 1.0f, int layerOrder = 0) =>
-		SFX.SpawnSfx(new SfxOptions
+	// VFX Actions
+	public SpecialEffect SpawnVfxOnTarget(string vfx, string attachment = "chest", float duration = 1.0f, Vector3 offset = default, Vector3 rotation = default, bool noDuration = false, string id = null, bool follow = true, bool loop = true, bool mui = false, float anim_spd = 1.0f, int layerOrder = 0) =>
+		VFX.SpawnVfx(new VfxOptions
 		{
-			Route = SfxRoute.Unit,
-			Sfx = sfx,
+			Route = VfxRoute.Unit,
+			Vfx = vfx,
 			Source = TargetUnit,
 			Attachment = attachment,
 			Duration = duration,
 			Offset = offset,
-			SfxRotation = rotation,
+			VfxRotation = rotation,
 			NoDuration = noDuration,
 			Id = id,
 			Follow = follow,
@@ -284,16 +286,16 @@ public partial class TriggerContext : GodotObject
 			LayerOrder = layerOrder
 		});
 
-	public SpecialEffect SpawnSfxOnSource(string sfx, string attachment = "chest", float duration = 1.0f, Vector3 offset = default, Vector3 rotation = default, bool noDuration = false, string id = null, bool follow = true, bool loop = true, bool mui = false, float anim_spd = 1.0f, int layerOrder = 0) =>
-		SFX.SpawnSfx(new SfxOptions
+	public SpecialEffect SpawnVfxOnSource(string vfx, string attachment = "chest", float duration = 1.0f, Vector3 offset = default, Vector3 rotation = default, bool noDuration = false, string id = null, bool follow = true, bool loop = true, bool mui = false, float anim_spd = 1.0f, int layerOrder = 0) =>
+		VFX.SpawnVfx(new VfxOptions
 		{
-			Route = SfxRoute.Unit,
-			Sfx = sfx,
+			Route = VfxRoute.Unit,
+			Vfx = vfx,
 			Source = SourceUnit,
 			Attachment = attachment,
 			Duration = duration,
 			Offset = offset,
-			SfxRotation = rotation,
+			VfxRotation = rotation,
 			NoDuration = noDuration,
 			Id = id,
 			Follow = follow,
@@ -303,16 +305,16 @@ public partial class TriggerContext : GodotObject
 			LayerOrder = layerOrder
 		});
 
-	public SpecialEffect SpawnSfxOnSelf(string sfx, string attachment = "chest", float duration = 1.0f, Vector3 offset = default, Vector3 rotation = default, bool noDuration = false, string id = null, bool follow = true, bool loop = true, bool mui = false, float anim_spd = 1.0f, int layerOrder = 0) =>
-		SFX.SpawnSfx(new SfxOptions
+	public SpecialEffect SpawnVfxOnSelf(string vfx, string attachment = "chest", float duration = 1.0f, Vector3 offset = default, Vector3 rotation = default, bool noDuration = false, string id = null, bool follow = true, bool loop = true, bool mui = false, float anim_spd = 1.0f, int layerOrder = 0) =>
+		VFX.SpawnVfx(new VfxOptions
 		{
-			Route = SfxRoute.Unit,
-			Sfx = sfx,
+			Route = VfxRoute.Unit,
+			Vfx = vfx,
 			Source = TriggerUnit,
 			Attachment = attachment,
 			Duration = duration,
 			Offset = offset,
-			SfxRotation = rotation,
+			VfxRotation = rotation,
 			NoDuration = noDuration,
 			Id = id,
 			Follow = follow,
@@ -322,15 +324,15 @@ public partial class TriggerContext : GodotObject
 			LayerOrder = layerOrder
 		});
 
-	public SpecialEffect SpawnSfxOnHex(Variant hex, string sfx, float duration = 1.0f, Vector3 offset = default, Vector3 rotation = default, bool noDuration = false, string id = null, bool follow = false, bool loop = true, bool mui = false, float anim_spd = 1.0f, int layerOrder = 0) =>
-		SFX.SpawnSfx(new SfxOptions
+	public SpecialEffect SpawnVfxOnHex(Variant hex, string vfx, float duration = 1.0f, Vector3 offset = default, Vector3 rotation = default, bool noDuration = false, string id = null, bool follow = false, bool loop = true, bool mui = false, float anim_spd = 1.0f, int layerOrder = 0) =>
+		VFX.SpawnVfx(new VfxOptions
 		{
-			Route = SfxRoute.Hex,
-			Sfx = sfx,
+			Route = VfxRoute.Hex,
+			Vfx = vfx,
 			Hex = hex,
 			Duration = duration,
 			Offset = offset,
-			SfxRotation = rotation,
+			VfxRotation = rotation,
 			NoDuration = noDuration,
 			Id = id,
 			Follow = follow,
@@ -340,7 +342,7 @@ public partial class TriggerContext : GodotObject
 			LayerOrder = layerOrder
 		});
 
-	public bool RemoveSfx(string id, bool immediate = false) => SFX.RemoveSfx(id, immediate);
+	public bool RemoveVfx(string id, bool immediate = false) => VFX.RemoveVfx(id, immediate);
 
 	public void AddAffectedUnit(UnitBase unit)
 	{
@@ -768,10 +770,10 @@ public static class UnitActions
 
 	public static Action<TriggerContext> TriggerSleep(float seconds, string key = "") => Sleep(seconds, key);
 
-	// 10. SFX Actions
-	public static Action<TriggerContext> SpawnSfxOnUnit(
+	// 10. VFX Actions
+	public static Action<TriggerContext> SpawnVfxOnUnit(
 		TargetScope scope,
-		string sfx,
+		string vfx,
 		string attachment = "chest",
 		float duration = 1.0f,
 		Vector3 offset = default,
@@ -787,15 +789,15 @@ public static class UnitActions
 		var u = ResolveScopeUnit(ctx, scope);
 		if (u != null)
 		{
-			SFX.SpawnSfx(new SfxOptions
+			VFX.SpawnVfx(new VfxOptions
 			{
-				Route = SfxRoute.Unit,
-				Sfx = sfx,
+				Route = VfxRoute.Unit,
+				Vfx = vfx,
 				Source = u,
 				Attachment = attachment,
 				Duration = duration,
 				Offset = offset,
-				SfxRotation = rotation,
+				VfxRotation = rotation,
 				NoDuration = noDuration,
 				Id = id,
 				Follow = follow,
@@ -807,9 +809,9 @@ public static class UnitActions
 		}
 	};
 
-	public static Action<TriggerContext> SpawnSfxOnHex(
+	public static Action<TriggerContext> SpawnVfxOnHex(
 		Variant hex,
-		string sfx,
+		string vfx,
 		float duration = 1.0f,
 		Vector3 offset = default,
 		Vector3 rotation = default,
@@ -821,14 +823,14 @@ public static class UnitActions
 		float anim_spd = 1.0f,
 		int layerOrder = 0) => _ =>
 	{
-		SFX.SpawnSfx(new SfxOptions
+		VFX.SpawnVfx(new VfxOptions
 		{
-			Route = SfxRoute.Hex,
-			Sfx = sfx,
+			Route = VfxRoute.Hex,
+			Vfx = vfx,
 			Hex = hex,
 			Duration = duration,
 			Offset = offset,
-			SfxRotation = rotation,
+			VfxRotation = rotation,
 			NoDuration = noDuration,
 			Id = id,
 			Follow = follow,
@@ -839,9 +841,9 @@ public static class UnitActions
 		});
 	};
 
-	public static Action<TriggerContext> RemoveSfx(string id, bool immediate = false) => _ =>
+	public static Action<TriggerContext> RemoveVfx(string id, bool immediate = false) => _ =>
 	{
-		SFX.RemoveSfx(id, immediate);
+		VFX.RemoveVfx(id, immediate);
 	};
 
 	// 11. Visual actions (scale, animation speed, vertex color)

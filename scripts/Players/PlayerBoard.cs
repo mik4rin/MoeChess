@@ -17,6 +17,7 @@ namespace MoeChess.Players
 		public StaticBody3D BoardFloor { get; private set; }
 		public Node3D BoundaryWalls { get; private set; }
 		public Node3D BoardThemeRoot { get; private set; }
+		private BoardViewOptimizer _boardViewOptimizer;
 		public BoardGoldInterestTrack DefaultInterestTrack { get; private set; }
 		public int CurrentHostInterestTier { get; private set; }
 		public int CurrentEnemyInterestTier { get; private set; }
@@ -39,7 +40,7 @@ namespace MoeChess.Players
 		public Node EnemyBench { get; private set; }
 
 		public Node3D UnitsContainer { get; private set; }
-		public Node3D SfxContainer { get; private set; }
+		public Node3D VfxContainer { get; private set; }
 		public Node3D HostModelNode { get; private set; }
 		public Node3D VisitorModelNode { get; private set; }
 
@@ -108,8 +109,8 @@ namespace MoeChess.Players
 			UnitsContainer = new Node3D { Name = "UnitsContainer" };
 			AddChild(UnitsContainer);
 
-			SfxContainer = new Node3D { Name = "SfxContainer" };
-			AddChild(SfxContainer);
+			VfxContainer = new Node3D { Name = "VfxContainer" };
+			AddChild(VfxContainer);
 
 			// 7. Board Label (hidden to remove floating msg in game)
 			BoardLabel = new Label3D
@@ -174,6 +175,7 @@ namespace MoeChess.Players
 			if (hasVisuals && string.Equals(BoardScenePath ?? "", normalized, StringComparison.OrdinalIgnoreCase))
 				return false;
 
+			_boardViewOptimizer?.Release();
 			// Tear down old visual floor, walls, and default interest track
 			if (BoardThemeRoot != null && GodotObject.IsInstanceValid(BoardThemeRoot))
 			{
@@ -229,9 +231,6 @@ namespace MoeChess.Players
 
 		private bool TryBuildThemedBoard()
 		{
-			if (string.IsNullOrWhiteSpace(BoardScenePath) || !ResourceLoader.Exists(BoardScenePath))
-				return false;
-
 			var packed = ResourceCache.GetScene(BoardScenePath);
 			if (packed == null) return false;
 
@@ -253,7 +252,7 @@ namespace MoeChess.Players
 			else if (theme.HasMeta("atmosphere_profile"))
 			{
 				string envPath = theme.GetMeta("atmosphere_profile").AsString();
-				if (!string.IsNullOrEmpty(envPath) && ResourceLoader.Exists(envPath))
+				if (ResourceCache.Exists(envPath))
 				{
 					var loadedEnv = GD.Load<Godot.Environment>(envPath);
 					if (loadedEnv != null)
@@ -286,8 +285,18 @@ namespace MoeChess.Players
 
 			AddChild(theme);
 			BoardFloor = theme.FindChild("BoardFloor", true, false) as StaticBody3D;
+			if (_boardViewOptimizer == null)
+			{
+				_boardViewOptimizer = new BoardViewOptimizer { Name = "BoardViewOptimizer" };
+				AddChild(_boardViewOptimizer);
+			}
+			_boardViewOptimizer.Initialize(this, theme);
 			return BoardFloor != null;
 		}
+
+		public void RegisterBoardVisual(MeshInstance3D mesh) => _boardViewOptimizer?.RegisterVisual(mesh);
+		public void RefreshBoardViewQuality() => _boardViewOptimizer?.RefreshNow();
+		public override void _ExitTree() => _boardViewOptimizer?.Release();
 
 		public void UpdateGoldInterest(PlayerData host, PlayerData visitor)
 		{
@@ -362,6 +371,7 @@ namespace MoeChess.Players
 				existing.Add(u);
 			}
 			if (existing.Count == 0) return;
+			if (HomePlacementMatchesSnapshot(player, existing)) return;
 
 			for (int i = 0; i < existing.Count; i++)
 			{
@@ -396,6 +406,110 @@ namespace MoeChess.Players
 			}
 		}
 
+		private bool HomePlacementMatchesSnapshot(PlayerData player, List<UnitBase> existing)
+		{
+			if (existing.Count != player.DeployedUnits.Count) return false;
+			var coords = new HashSet<Vector2I>();
+			foreach (var data in player.DeployedUnits)
+			{
+				var coord = new Vector2I(data.HexRow, data.HexCol);
+				if (coord.X < 0 || coord.X >= 4 || coord.Y < 0 || coord.Y >= 9 || !coords.Add(coord)) return false;
+				var match = PlayerHexField.Call("get_unit_at_hex", coord.X, coord.Y).AsGodotObject() as UnitBase;
+				if (match == null || !existing.Contains(match) || !GodotObject.IsInstanceValid(match) || match.IsQueuedForDeletion()
+					|| match.IsEnemyUnit || match.OwningPlayerNumber != player.Id || match.GetParent() != UnitsContainer
+					|| match.CurrentState == UnitState.Benched || match.BenchSlotIndex >= 0 || match.Stats == null
+					|| match.Stats.star_lv != data.StarLevel || match.HexCoord != coord
+					|| (data.UnitName != match.UnitName && data.UnitId != (GameDatabase.GetUnit(match.UnitName)?.Id ?? -1))) return false;
+			}
+			return true;
+		}
+
+		private static bool ItemsMatch(int[] equipped, List<int> expected)
+		{
+			if (equipped == null || equipped.Length < 3) return false;
+			for (int i = 0; i < 3; i++)
+			{
+				int exp = (expected != null && i < expected.Count) ? expected[i] : 0;
+				if (equipped[i] != exp) return false;
+			}
+			return true;
+		}
+
+		private static bool DictFloatMatch(Dictionary<string, float> a, Dictionary<string, float> b)
+		{
+			int countA = a?.Count ?? 0;
+			int countB = b?.Count ?? 0;
+			if (countA != countB) return false;
+			if (countA == 0) return true;
+			foreach (var kvp in a)
+			{
+				if (!b.TryGetValue(kvp.Key, out float val) || Math.Abs(val - kvp.Value) > 0.0001f)
+					return false;
+			}
+			return true;
+		}
+
+		private static bool PermanentBonusesMatch(UnitBase u, UnitPlacementData match)
+		{
+			if (!DictFloatMatch(u.PermanentStatBonuses, match.PermanentBonuses)) return false;
+			if (!DictFloatMatch(u.PersistentStacks, match.PersistentStacks)) return false;
+
+			int statusA = u.PermanentStatuses?.Count ?? 0;
+			int statusB = match.PermanentStatuses?.Count ?? 0;
+			if (statusA != statusB) return false;
+			for (int i = 0; i < statusA; i++)
+			{
+				if (!string.Equals(u.PermanentStatuses[i], match.PermanentStatuses[i], StringComparison.OrdinalIgnoreCase))
+					return false;
+			}
+
+			int keyedA = u.KeyedPermanentStatBonuses?.Count ?? 0;
+			int keyedB = match.KeyedPermanentBonuses?.Count ?? 0;
+			if (keyedA != keyedB) return false;
+			if (keyedA > 0)
+			{
+				foreach (var kvp in u.KeyedPermanentStatBonuses)
+				{
+					if (!match.KeyedPermanentBonuses.TryGetValue(kvp.Key, out var bDict) || !DictFloatMatch(kvp.Value, bDict))
+						return false;
+				}
+			}
+			return true;
+		}
+
+		private static bool IsCleanBenchUnit(UnitBase u, UnitPlacementData match)
+		{
+			if (u == null || match == null || u.Stats == null) return false;
+			int expectedStar = match.StarLevel > 0 ? match.StarLevel : u.Stats.star_lv;
+			return u.CurrentState == UnitState.Benched
+				&& !u.Stats.IsDead
+				&& u.Stats.star_lv == expectedStar
+				&& u.Stats.health_current == u.Stats.health_total
+				&& u.Stats.mana_current == u.Stats.mana_starting
+				&& u.Stats.shield_current == 0
+				&& u.DissolveProgress == 0f
+				&& u.ActiveStatuses.Count == (u.PermanentStatuses?.Count ?? 0)
+				&& u.RoundStacks.Count == 0
+				&& ItemsMatch(u.Stats.items, match.Items)
+				&& PermanentBonusesMatch(u, match);
+		}
+
+		private static void RestoreRetainedUnit(UnitBase unit, UnitPlacementData placement)
+		{
+			var bars = unit.HealthBar3D;
+			bars?.BeginRefreshDeferral();
+			try
+			{
+				GameActions.ApplyPlacementDataToUnit(unit, placement);
+				unit.ResetToOriginalStats();
+				unit.ClearTriggerSleeps();
+			}
+			finally
+			{
+				if (GodotObject.IsInstanceValid(bars)) bars.EndRefreshDeferral();
+			}
+		}
+
 		public void DeployHomeUnits(PlayerData player)
 		{
 			if (player == null) return;
@@ -410,6 +524,14 @@ namespace MoeChess.Players
 			if (PlayerHexField != null)
 			{
 				var satisfiedHexes = new HashSet<Vector2I>();
+				var deployedGrid = new UnitPlacementData[4, 9];
+				foreach (var d in player.DeployedUnits)
+				{
+					if (d != null && d.HexRow >= 0 && d.HexRow < 4 && d.HexCol >= 0 && d.HexCol < 9 && deployedGrid[d.HexRow, d.HexCol] == null)
+					{
+						deployedGrid[d.HexRow, d.HexCol] = d;
+					}
+				}
 
 				// Reconcile existing valid units already placed on hex field
 				for (int r = 0; r < 4; r++)
@@ -419,13 +541,17 @@ namespace MoeChess.Players
 						var u = PlayerHexField.Call("get_unit_at_hex", r, c).AsGodotObject() as UnitBase;
 						if (u != null && GodotObject.IsInstanceValid(u) && !u.IsQueuedForDeletion() && !u.IsEnemyUnit && u.OwningPlayerNumber == player.Id)
 						{
-							var match = player.DeployedUnits.FirstOrDefault(d => d.HexRow == r && d.HexCol == c && (d.UnitName == u.UnitName || d.UnitId == (GameDatabase.GetUnit(u.UnitName)?.Id ?? -1)));
+							var candidate = deployedGrid[r, c];
+							var match = (candidate != null && (candidate.UnitName == u.UnitName || candidate.UnitId == (GameDatabase.GetUnit(u.UnitName)?.Id ?? -1)))
+								? candidate
+								: null;
 							if (match != null && match.StarLevel == u.Stats.star_lv)
 							{
 								// Match found: keep unit in-place, snap to resting hex, and restore stats
 								keptUnits.Add(u);
 								satisfiedHexes.Add(new Vector2I(r, c));
 								u.CurrentState = UnitState.OnField;
+								if (u.LastDeployedOrder == 0) u.MarkFieldDeployed();
 								u.HexCoord = new Vector2I(r, c);
 								u.SetFacingNorth();
 								var hexWorldPos = (Vector3)PlayerHexField.Call("get_hex_global_position", r, c);
@@ -434,14 +560,8 @@ namespace MoeChess.Players
 								u.Velocity = Vector3.Zero;
 								u.CombatAI?.StopCombat();
 								if (u.Collider != null) u.Collider.Disabled = false;
-								GameActions.ApplyPlacementDataToUnit(u, match);
-								u.ResetToOriginalStats();
-								u.ClearTriggerSleeps();
-								u.ClearAbilityBuffs();
+								RestoreRetainedUnit(u, match);
 								u.ResetDeathFade();
-								u.ResetRoundDamage();
-								u.PlayStand();
-								if (u.HealthBar3D != null) u.HealthBar3D.UpdateBars();
 							}
 							else
 							{
@@ -536,6 +656,7 @@ namespace MoeChess.Players
 						unit.HexCoord = targetCoord;
 					}
 					unit.CurrentState = UnitState.OnField;
+					if (unit.LastDeployedOrder == 0) unit.MarkFieldDeployed();
 					unit.SetFacingNorth();
 					unit.RestingPosition = unit.GlobalPosition;
 					if (unit.CombatAI != null)
@@ -621,15 +742,16 @@ namespace MoeChess.Players
 								unmatchedBenchUnits.Remove(match);
 								keptUnits.Add(u);
 								satisfiedSlots.Add(s);
+								bool isClean = IsCleanBenchUnit(u, match);
 								u.CurrentState = UnitState.Benched;
 								u.BenchSlotIndex = s;
+								u.HexCoord = new Vector2I(match.HexRow, match.HexCol);
 								u.SetFacingSouth();
 								u.RestingPosition = u.GlobalPosition;
-								GameActions.ApplyPlacementDataToUnit(u, match);
-								u.ResetToOriginalStats();
-								u.ClearTriggerSleeps();
-								u.ClearAbilityBuffs();
-								if (u.HealthBar3D != null) u.HealthBar3D.UpdateBars();
+								if (!isClean)
+								{
+									RestoreRetainedUnit(u, match);
+								}
 								continue;
 							}
 						}
@@ -996,6 +1118,8 @@ namespace MoeChess.Players
 				unit.ReparentForStage(UnitsContainer);
 				unit.BoardId = BoardId;
 				unit.IsEnemyUnit = visiting;
+				unit.CurrentState = UnitState.Benched;
+				unit.BenchSlotIndex = slot;
 				unit.RestingPosition = unit.GlobalPosition;
 			}
 		}
@@ -1155,67 +1279,77 @@ namespace MoeChess.Players
 			if (match == null) return false;
 			reusableHomeUnits.RemoveAt(matchIndex);
 
-			var oldCoord = match.HexCoord;
-			if (oldCoord.X >= 0 && oldCoord.Y >= 0)
+			var bars = match.HealthBar3D;
+			if (GodotObject.IsInstanceValid(bars)) bars.BeginRefreshDeferral();
+			try
 			{
-				visitorBoard.PlayerHexField.Call("unplace_unit", oldCoord.X, oldCoord.Y);
-			}
-			match.HexCoord = new Vector2I(-1, -1);
-			bool staged = CombatSimulationController.Instance?.IsStageLoopActive == true;
-			if (!staged && match.GetParent() == visitorBoard.UnitsContainer)
-			{
-				visitorBoard.UnitsContainer.RemoveChild(match);
-			}
-			match.IsEnemyUnit = true;
-			match.BoardId = BoardId;
-			match.OwningPlayerNumber = visitor.Id;
-			match.OwningPlayerName = visitor.Name;
-			if (staged)
-			{
-				match.ReparentForStage(UnitsContainer);
-			}
-			else
-			{
-				UnitsContainer.AddChild(match);
-			}
-			if (oppUData.StarLevel > 0) match.SetStarLevel(oppUData.StarLevel);
-			if (match.Stats != null)
-			{
-				match.Stats.health_current = match.Stats.health_max;
-				match.Stats.mana_current = match.Stats.mana_starting;
-			}
-			match.BenchSlotIndex = -1;
-			match.CombatAI?.StopCombat();
-			match.ClearTriggerSleeps();
-			match.ClearAbilityBuffs();
-			match.ResetDeathFade();
-			if (match.Collider != null) match.Collider.Disabled = false;
-
-			int mirroredRow = oppUData.HexRow;
-			int mirroredCol = 8 - oppUData.HexCol;
-			bool placed = (bool)EnemyHexField.Call("place_unit", mirroredRow, mirroredCol, match);
-			if (!placed)
-			{
-				Vector2I freeHex = FindFirstFreeHex(EnemyHexField);
-				if (freeHex.X >= 0)
+				var oldCoord = match.HexCoord;
+				PlayerManager.Instance?.RecordVisitorTransfer(match, visitorBoard, this, visitor.Id, oldCoord);
+				if (oldCoord.X >= 0 && oldCoord.Y >= 0)
 				{
-					EnemyHexField.Call("place_unit", freeHex.X, freeHex.Y, match);
-					match.HexCoord = freeHex;
+					visitorBoard.PlayerHexField.Call("unplace_unit", oldCoord.X, oldCoord.Y);
 				}
+				match.HexCoord = new Vector2I(-1, -1);
+				bool staged = CombatSimulationController.Instance?.IsStageLoopActive == true;
+				if (!staged && match.GetParent() == visitorBoard.UnitsContainer)
+				{
+					visitorBoard.UnitsContainer.RemoveChild(match);
+				}
+				match.IsEnemyUnit = true;
+				match.BoardId = BoardId;
+				match.OwningPlayerNumber = visitor.Id;
+				match.OwningPlayerName = visitor.Name;
+				if (staged)
+				{
+					match.ReparentForStage(UnitsContainer);
+				}
+				else
+				{
+					UnitsContainer.AddChild(match);
+				}
+				if (oppUData.StarLevel > 0) match.SetStarLevel(oppUData.StarLevel);
+				if (match.Stats != null)
+				{
+					match.Stats.health_current = match.Stats.health_max;
+					match.Stats.mana_current = match.Stats.mana_starting;
+				}
+				match.BenchSlotIndex = -1;
+				match.CombatAI?.StopCombat();
+				match.ClearTriggerSleeps();
+				match.ClearAbilityBuffs();
+				match.ResetDeathFade();
+				if (match.Collider != null) match.Collider.Disabled = false;
+
+				int mirroredRow = oppUData.HexRow;
+				int mirroredCol = 8 - oppUData.HexCol;
+				bool placed = (bool)EnemyHexField.Call("place_unit", mirroredRow, mirroredCol, match);
+				if (!placed)
+				{
+					Vector2I freeHex = FindFirstFreeHex(EnemyHexField);
+					if (freeHex.X >= 0)
+					{
+						EnemyHexField.Call("place_unit", freeHex.X, freeHex.Y, match);
+						match.HexCoord = freeHex;
+					}
+				}
+				else
+				{
+					match.HexCoord = new Vector2I(mirroredRow, mirroredCol);
+				}
+				match.CurrentState = UnitState.OnField;
+				match.SetFacingSouth();
+				match.RestingPosition = match.GlobalPosition;
+				if (match.CombatAI != null)
+				{
+					match.CombatAI.CurrentGridCoord = new Vector2I(-1, -1);
+					match.CombatAI.ClearCachedPath();
+				}
+				if (match.HealthBar3D != null) match.HealthBar3D.UpdateBars();
 			}
-			else
+			finally
 			{
-				match.HexCoord = new Vector2I(mirroredRow, mirroredCol);
+				if (GodotObject.IsInstanceValid(bars)) bars.EndRefreshDeferral();
 			}
-			match.CurrentState = UnitState.OnField;
-			match.SetFacingSouth();
-			match.RestingPosition = match.GlobalPosition;
-			if (match.CombatAI != null)
-			{
-				match.CombatAI.CurrentGridCoord = new Vector2I(-1, -1);
-				match.CombatAI.ClearCachedPath();
-			}
-			if (match.HealthBar3D != null) match.HealthBar3D.UpdateBars();
 			return true;
 		}
 
@@ -1290,6 +1424,7 @@ namespace MoeChess.Players
 		public void ApplyPovVisibility(bool isViewed, bool force = false)
 		{
 			Visible = isViewed;
+			_boardViewOptimizer?.SetBoardViewed(isViewed);
 			if (!force && _povViewedApplied && _lastPovViewed == isViewed) return;
 			_povViewedApplied = true;
 			_lastPovViewed = isViewed;
@@ -1366,6 +1501,8 @@ namespace MoeChess.Players
 		public void UpdateModels(bool isCombatRound, PlayerData host, PlayerData visitor, Node3D localPlayerAvatar)
 		{
 			int localId = PlayerManager.Instance?.LocalPlayerId ?? 1;
+			bool createdHost = false;
+			bool createdVisitor = false;
 
 			// Host model at bottom-left (non-local player only)
 			if (OwnerPlayerId != localId)
@@ -1373,6 +1510,7 @@ namespace MoeChess.Players
 				if (HostModelNode == null || !GodotObject.IsInstanceValid(HostModelNode))
 				{
 					HostModelNode = SpawnPlayerModel(host, HostModelLocalOffset, new Vector3(0f, 35f, 0f), "Host");
+					createdHost = true;
 				}
 			}
 			else
@@ -1386,6 +1524,7 @@ namespace MoeChess.Players
 				if (VisitorModelNode == null || !GodotObject.IsInstanceValid(VisitorModelNode))
 				{
 					VisitorModelNode = SpawnPlayerModel(visitor, VisitorModelLocalOffset, new Vector3(0f, -145f, 0f), "Visitor");
+					createdVisitor = true;
 				}
 			}
 			else
@@ -1393,7 +1532,19 @@ namespace MoeChess.Players
 				ClearVisitorModel();
 			}
 
-			ApplyPovVisibility(PovRenderOptimizer.IsBoardViewed(BoardId), force: true);
+			bool viewed = PovRenderOptimizer.IsBoardViewed(BoardId);
+			if (_povViewedApplied && _lastPovViewed == viewed)
+			{
+				if (createdHost) ApplyNewAvatarPov(HostModelNode, viewed);
+				if (createdVisitor) ApplyNewAvatarPov(VisitorModelNode, viewed);
+			}
+			ApplyPovVisibility(viewed);
+		}
+
+		private static void ApplyNewAvatarPov(Node3D model, bool viewed)
+		{
+			ApplyAvatarModelPov(model, viewed);
+			ShadowLightingManager.ApplyToAvatar(model, viewed);
 		}
 
 		public void ClearVisitorModel()
@@ -1416,6 +1567,16 @@ namespace MoeChess.Players
 			}
 		}
 
+		internal void ApplyModelRotation(Vector3 rotation, bool isVisitor)
+		{
+			var container = isVisitor ? VisitorModelNode : HostModelNode;
+			if (!GodotObject.IsInstanceValid(container) || container.GetChildCount() == 0) return;
+
+			var avatar = container.GetChild(0);
+			if (avatar.HasMethod("_apply_model_rotation"))
+				avatar.Set("model_rotation_degrees", rotation);
+		}
+
 		private Node3D SpawnPlayerModel(PlayerData player, Vector3 localPos, Vector3 rotationDeg, string roleTitle)
 		{
 			var container = new Node3D
@@ -1425,7 +1586,7 @@ namespace MoeChess.Players
 				RotationDegrees = rotationDeg
 			};
 
-			string scenePath = !string.IsNullOrEmpty(player.AvatarScenePath)
+			string scenePath = ResourceCache.IsResourcePath(player.AvatarScenePath)
 				? player.AvatarScenePath
 				: "res://scenes/player_paimon.tscn";
 
@@ -1452,12 +1613,14 @@ namespace MoeChess.Players
 					}
 
 					inst.Set("controllable", false);
+					inst.Set("player_number", player.Id);
 					var avatarDef = PlayerAvatarRegistry.GetByScene(scenePath);
 					if (avatarDef != null)
 					{
 						PlayerAvatarRegistry.ApplyToAvatar(inst, avatarDef);
 					}
 					if (player != null && player.ModelScale > 0.001f) inst.Set("model_scale", player.ModelScale);
+					inst.Set("model_rotation_degrees", player.AvatarRotation);
 					inst.Scale = Vector3.One;
 					inst.Position = Vector3.Zero;
 					container.AddChild(inst);
@@ -1465,7 +1628,7 @@ namespace MoeChess.Players
 
 					if (inst is UnitBase ub)
 					{
-						UnitBase.AllUnits.Remove(ub);
+						UnitBase.UnregisterUnit(ub);
 						ub.SetProcess(false);
 						ub.SetPhysicsProcess(false);
 					}
@@ -1473,7 +1636,7 @@ namespace MoeChess.Players
 					{
 						if (child is UnitBase ubChild)
 						{
-							UnitBase.AllUnits.Remove(ubChild);
+							UnitBase.UnregisterUnit(ubChild);
 							ubChild.SetProcess(false);
 							ubChild.SetPhysicsProcess(false);
 						}

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
+using System.Threading.Tasks;
 using Godot;
 
 // Caches learned hex-grid paths in user://path_learning_db.json.
@@ -10,6 +12,8 @@ public class PathLearningDatabase
 
 	private const string DatabasePath = "user://path_learning_db.json";
 	private readonly Dictionary<ulong, List<Vector2I>> _learnedPaths = new();
+	private readonly object _saveLock = new();
+	private Task _pendingSaveTask = Task.CompletedTask;
 	private bool _isDirty = false;
 	private bool _isLoaded = false;
 
@@ -140,35 +144,84 @@ public class PathLearningDatabase
 		}
 	}
 
-	public void SaveDatabase()
+	private void WriteSnapshotToDisk(List<(ulong Key, Vector2I[] Points)> snapshot, string globalPath)
+	{
+		lock (_saveLock)
+		{
+			try
+			{
+				string dir = System.IO.Path.GetDirectoryName(globalPath);
+				if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+
+				var sb = new StringBuilder(snapshot.Count * 48 + 4);
+				sb.Append('{');
+				for (int i = 0; i < snapshot.Count; i++)
+				{
+					if (i > 0) sb.Append(',');
+					var (key, pts) = snapshot[i];
+					sb.Append('"').Append(key).Append("\":[");
+					for (int j = 0; j < pts.Length; j++)
+					{
+						if (j > 0) sb.Append(',');
+						sb.Append('[').Append(pts[j].X).Append(',').Append(pts[j].Y).Append(']');
+					}
+					sb.Append(']');
+				}
+				sb.Append('}');
+
+				string tmpPath = globalPath + ".tmp";
+				System.IO.File.WriteAllText(tmpPath, sb.ToString());
+				System.IO.File.Move(tmpPath, globalPath, overwrite: true);
+			}
+			catch (Exception ex)
+			{
+				GD.PrintErr($"[PathLearningDatabase] Failed to save path DB: {ex.Message}");
+			}
+		}
+	}
+
+	public void SaveDatabaseAsync()
 	{
 		if (!_isDirty) return;
 
-		try
+		var snapshot = new List<(ulong Key, Vector2I[] Points)>(_learnedPaths.Count);
+		foreach (var kvp in _learnedPaths)
 		{
-			var godotDict = new Godot.Collections.Dictionary();
-			foreach (var (key, path) in _learnedPaths)
-			{
-				var arr = new Godot.Collections.Array();
-				foreach (var pt in path)
-				{
-					arr.Add(new Godot.Collections.Array { pt.X, pt.Y });
-				}
-				godotDict[key.ToString()] = arr;
-			}
+			snapshot.Add((kvp.Key, kvp.Value.ToArray()));
+		}
+		_isDirty = false;
+		string globalPath = ProjectSettings.GlobalizePath(DatabasePath);
 
-			string json = Json.Stringify(godotDict, indent: "");
-			using var file = FileAccess.Open(DatabasePath, FileAccess.ModeFlags.Write);
-			if (file != null)
-			{
-				file.StoreString(json);
-				_isDirty = false;
-			}
-		}
-		catch (Exception ex)
+		lock (_saveLock)
 		{
-			GD.PrintErr($"[PathLearningDatabase] Failed to save path DB: {ex.Message}");
+			var prevTask = _pendingSaveTask;
+			_pendingSaveTask = Task.Run(async () =>
+			{
+				try { await prevTask.ConfigureAwait(false); } catch { }
+				WriteSnapshotToDisk(snapshot, globalPath);
+			});
 		}
+	}
+
+	public void SaveDatabase()
+	{
+		Task pending;
+		lock (_saveLock)
+		{
+			pending = _pendingSaveTask;
+		}
+		try { pending?.Wait(2000); } catch { }
+
+		if (!_isDirty) return;
+
+		var snapshot = new List<(ulong Key, Vector2I[] Points)>(_learnedPaths.Count);
+		foreach (var kvp in _learnedPaths)
+		{
+			snapshot.Add((kvp.Key, kvp.Value.ToArray()));
+		}
+		_isDirty = false;
+		string globalPath = ProjectSettings.GlobalizePath(DatabasePath);
+		WriteSnapshotToDisk(snapshot, globalPath);
 	}
 
 	public void Clear()

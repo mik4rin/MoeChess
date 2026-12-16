@@ -10,6 +10,7 @@ public class TargetSelector
 	// Pooled per-query buffers: candidates resolved once per FindTftTarget call
 	private readonly List<UnitBase> _candidateBuffer = new();
 	private readonly List<int> _candidateDistBuffer = new();
+	private readonly List<Vector2I> _candidateCoordBuffer = new();
 
 	// Scratch path reused by congestion comparisons (no per-call allocation)
 	private readonly List<Vector2I> _pathScratch = new();
@@ -64,8 +65,10 @@ public class TargetSelector
 		// Collect valid enemy candidates and compute hex distance once
 		var candidates = _candidateBuffer;
 		var dists = _candidateDistBuffer;
+		var coords = _candidateCoordBuffer;
 		candidates.Clear();
 		dists.Clear();
+		coords.Clear();
 		int minDist = int.MaxValue;
 		for (int i = 0; i < count; i++)
 		{
@@ -84,9 +87,85 @@ public class TargetSelector
 
 			candidates.Add(u);
 			dists.Add(d);
+			coords.Add(enemyCoord);
 			if (d < minDist) minDist = d;
 		}
 		if (minDist == int.MaxValue) return null;
+
+		if (requireReachable && targeterCounts == null && candidates.Count > 1 && HexBattleGrid.Instance != null)
+		{
+			// Insertion-sort (candidates, dists, coords) in-place by (dist, hp, id) ascending
+			for (int i = 1; i < candidates.Count; i++)
+			{
+				var keyUnit = candidates[i];
+				int keyDist = dists[i];
+				var keyCoord = coords[i];
+				int keyHp = keyUnit.Stats.health_current;
+				ulong keyId = (ulong)(keyUnit.NetworkInstanceId > 0 ? keyUnit.NetworkInstanceId : (int)(keyUnit.GetInstanceId() & 0x7FFFFFFF));
+
+				int j = i - 1;
+				while (j >= 0)
+				{
+					var curUnit = candidates[j];
+					int curDist = dists[j];
+					bool moveRight = false;
+					if (keyDist < curDist) moveRight = true;
+					else if (keyDist == curDist)
+					{
+						int curHp = curUnit.Stats.health_current;
+						if (keyHp < curHp) moveRight = true;
+						else if (keyHp == curHp)
+						{
+							ulong curId = (ulong)(curUnit.NetworkInstanceId > 0 ? curUnit.NetworkInstanceId : (int)(curUnit.GetInstanceId() & 0x7FFFFFFF));
+							if (keyId < curId) moveRight = true;
+						}
+					}
+					if (!moveRight) break;
+					candidates[j + 1] = curUnit;
+					dists[j + 1] = curDist;
+					coords[j + 1] = coords[j];
+					j--;
+				}
+				candidates[j + 1] = keyUnit;
+				dists[j + 1] = keyDist;
+				coords[j + 1] = keyCoord;
+			}
+
+			const int totalCells = HexMath.TotalRows * HexMath.TotalCols;
+			Span<float> minCostAny = stackalloc float[totalCells];
+			Span<float> minCostFreeFirst = stackalloc float[totalCells];
+			HexBattleGrid.Instance.ComputeReachableCosts(fromCoord, unit, minCostAny, minCostFreeFirst);
+			Span<float> costMap = requireFreeFirstStep ? minCostFreeFirst : minCostAny;
+
+			int effRange = _ai.GetEffectiveRange();
+			for (int i = 0; i < candidates.Count; i++)
+			{
+				var u = candidates[i];
+				if (_ai.IsEnemyInAttackRange(u)) return u;
+
+				var enemyCoord = coords[i];
+				if (!HexMath.IsInBounds(enemyCoord)) continue;
+				int targetIdx = enemyCoord.X * HexMath.TotalCols + enemyCoord.Y;
+				int dist = dists[i];
+				float initialH = Math.Max(0, dist - effRange);
+				float maxAllowedG = Math.Max(initialH + CombatTuning.PathDetourFlatBonus, initialH * CombatTuning.PathDetourMultiplier);
+
+				bool hasReachableHex = false;
+				for (int cellIdx = 0; cellIdx < totalCells; cellIdx++)
+				{
+					if (HexMath._distMatrix[cellIdx, targetIdx] <= effRange && costMap[cellIdx] <= maxAllowedG)
+					{
+						hasReachableHex = true;
+						break;
+					}
+				}
+				if (!hasReachableHex) continue;
+
+				if (!requireFreeFirstStep) return u;
+				if (_ai.IsTargetReachable(u, requireFreeFirstStep: true)) return u;
+			}
+			return null;
+		}
 
 		// Rank by cap, load within slack window, hex distance, HP, then ID
 		int windowLimit = minDist + (targeterCounts != null ? Math.Max(0, slack) : 0);

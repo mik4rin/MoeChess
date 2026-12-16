@@ -1,4 +1,4 @@
-[gd_resource type="Environment" format=3]
+[gd_resource type="Environment" format=3 uid="uid://bp1ofrusgfalm"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_ronova"]
 sky_top_color = Color(0.04, 0.006, 0.012, 1)
@@ -16,34 +16,26 @@ background_mode = 2
 sky = SubResource("Sky_ronova")
 ambient_light_source = 2
 ambient_light_color = Color(0.88, 0.72, 0.74, 1)
-ambient_light_energy = 0.40
+ambient_light_energy = 0.4
 reflected_light_source = 1
-tonemap_mode = 0
-tonemap_exposure = 1.0
 ssao_enabled = true
 ssao_radius = 0.55
 ssao_intensity = 0.9
-ssao_detail = 0.5
 glow_enabled = true
 glow_levels/1 = 0.4
 glow_levels/2 = 0.72
-glow_levels/3 = 0.4
 glow_levels/4 = 0.0
-glow_levels/5 = 0.0
 glow_intensity = 0.58
 glow_strength = 0.92
-glow_bloom = 0.0
 glow_blend_mode = 0
 glow_hdr_threshold = 1.25
 fog_enabled = true
 fog_mode = 1
 fog_light_color = Color(0.24, 0.025, 0.04, 1)
-fog_light_energy = 1.0
 fog_density = 0.68
 fog_depth_curve = 1.35
 fog_depth_begin = 54.0
 fog_depth_end = 152.0
 adjustment_enabled = true
-adjustment_brightness = 1.0
 adjustment_contrast = 1.08
 adjustment_saturation = 1.15

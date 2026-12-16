@@ -92,34 +92,34 @@ public sealed class SynergyContext
 	public void ApplySynergyRange(int hexes, float duration = -1f) =>
 		SynergyEffects.ApplyRange(SynergyUnits, hexes, duration);
 
-	// SFX & Visual Effect Helpers (Option #2)
+	// VFX & Visual Effect Helpers (Option #2)
 
-	public void PlaySynergySfx(
-		string sfx,
+	public void PlaySynergyVfx(
+		string vfx,
 		string attachment = "origin",
-		SfxOptions options = null) =>
-		PlayOnUnits(SynergyUnits, sfx, attachment, options);
+		VfxOptions options = null) =>
+		PlayOnUnits(SynergyUnits, vfx, attachment, options);
 
-	public void PlaySynergySfx(string sfx, SfxOptions options) =>
-		PlaySynergySfx(sfx, options?.Attachment ?? "origin", options);
+	public void PlaySynergyVfx(string vfx, VfxOptions options) =>
+		PlaySynergyVfx(vfx, options?.Attachment ?? "origin", options);
 
-	public void PlayTeamSfx(
-		string sfx,
+	public void PlayTeamVfx(
+		string vfx,
 		string attachment = "origin",
-		SfxOptions options = null) =>
-		PlayOnUnits(TeamUnits, sfx, attachment, options);
+		VfxOptions options = null) =>
+		PlayOnUnits(TeamUnits, vfx, attachment, options);
 
-	public void PlayTeamSfx(string sfx, SfxOptions options) =>
-		PlayTeamSfx(sfx, options?.Attachment ?? "origin", options);
+	public void PlayTeamVfx(string vfx, VfxOptions options) =>
+		PlayTeamVfx(vfx, options?.Attachment ?? "origin", options);
 
 	public void PlayOnUnits(
 		IEnumerable<UnitBase> units,
-		string sfx,
+		string vfx,
 		string attachment = "chest",
-		SfxOptions options = null)
+		VfxOptions options = null)
 	{
-		if (units == null || string.IsNullOrWhiteSpace(sfx)) return;
-		var baseOpts = options ?? new SfxOptions();
+		if (units == null || string.IsNullOrWhiteSpace(vfx)) return;
+		var baseOpts = options ?? new VfxOptions();
 		string effAttachment = !string.IsNullOrWhiteSpace(baseOpts.Attachment) ? baseOpts.Attachment : attachment;
 		var opts = baseOpts with { Attachment = effAttachment };
 
@@ -127,40 +127,40 @@ public sealed class SynergyContext
 		{
 			if (u != null && GodotObject.IsInstanceValid(u) && !u.IsDead)
 			{
-				SFX.PlayOnUnit(u, sfx, opts);
+				VFX.PlayOnUnit(u, vfx, opts);
 			}
 		}
 	}
 
 	public SpecialEffect PlayOnUnit(
 		UnitBase unit,
-		string sfx,
-		SfxOptions options) => SFX.PlayOnUnit(unit, sfx, options);
+		string vfx,
+		VfxOptions options) => VFX.PlayOnUnit(unit, vfx, options);
 
 	public SpecialEffect PlayOnUnit(
 		UnitBase unit,
-		string sfx,
+		string vfx,
 		string attachment = "chest",
-		SfxOptions options = null)
+		VfxOptions options = null)
 	{
 		if (unit == null || !GodotObject.IsInstanceValid(unit)) return null;
-		var baseOpts = options ?? new SfxOptions();
+		var baseOpts = options ?? new VfxOptions();
 		string effAttachment = !string.IsNullOrWhiteSpace(baseOpts.Attachment) ? baseOpts.Attachment : attachment;
 		var opts = baseOpts with { Attachment = effAttachment };
-		return SFX.PlayOnUnit(unit, sfx, opts);
+		return VFX.PlayOnUnit(unit, vfx, opts);
 	}
 
 	public void PlayOnUnit(
-		string sfx,
+		string vfx,
 		string attachment = "origin",
-		SfxOptions options = null) => PlaySynergySfx(sfx, attachment, options);
+		VfxOptions options = null) => PlaySynergyVfx(vfx, attachment, options);
 
-	public ProjectileEffect SpawnProjectile(SfxOptions options) => SFX.SpawnProjectile(options);
+	public ProjectileEffect SpawnProjectile(VfxOptions options) => VFX.SpawnProjectile(options);
 
 	public ProjectileEffect SpawnProjectile(
 		Node3D source,
 		Node3D target,
-		string sfx,
+		string vfx,
 		string sourceAttachment = "weapon",
 		string targetAttachment = "chest",
 		float speed = 18.0f,
@@ -168,17 +168,17 @@ public sealed class SynergyContext
 		Vector3? scale = null,
 		Color? color = null,
 		Action<Node3D> onHit = null,
-		SfxOptions options = null)
+		VfxOptions options = null)
 	{
-		if (source == null || target == null || string.IsNullOrWhiteSpace(sfx)) return null;
+		if (source == null || target == null || string.IsNullOrWhiteSpace(vfx)) return null;
 
-		var baseOpts = options ?? new SfxOptions();
+		var baseOpts = options ?? new VfxOptions();
 		string startAtt = !string.IsNullOrWhiteSpace(baseOpts.SourceAttachment) ? baseOpts.SourceAttachment : sourceAttachment;
 		string targetAtt = !string.IsNullOrWhiteSpace(baseOpts.TargetAttachment) ? baseOpts.TargetAttachment : targetAttachment;
 
 		var opts = baseOpts with
 		{
-			Sfx = sfx,
+			Vfx = vfx,
 			Source = source,
 			Target = target,
 			TargetLocked = baseOpts.TargetLocked ?? true,
@@ -191,7 +191,7 @@ public sealed class SynergyContext
 			Parent = baseOpts.Parent ?? source.GetParent() ?? target.GetParent()
 		};
 
-		var proj = SFX.SpawnProjectile(opts);
+		var proj = VFX.SpawnProjectile(opts);
 		if (proj != null && onHit != null)
 		{
 			proj.HitTarget += onHit;
@@ -202,12 +202,12 @@ public sealed class SynergyContext
 	public ProjectileEffect FireProjectile(
 		UnitBase source,
 		UnitBase target,
-		string sfx,
-		SfxOptions options = null) => SFX.FireProjectile(source, target, sfx, options);
+		string vfx,
+		VfxOptions options = null) => VFX.FireProjectile(source, target, vfx, options);
 
 	public void SpawnSynergyProjectiles(
 		Node3D target,
-		string sfx,
+		string vfx,
 		string sourceAttachment = "weapon",
 		string targetAttachment = "chest",
 		float speed = 18.0f,
@@ -215,22 +215,22 @@ public sealed class SynergyContext
 		Vector3? scale = null,
 		Color? color = null,
 		Action<Node3D> onHit = null,
-		SfxOptions options = null)
+		VfxOptions options = null)
 	{
-		if (target == null || string.IsNullOrWhiteSpace(sfx)) return;
+		if (target == null || string.IsNullOrWhiteSpace(vfx)) return;
 		for (int i = 0; i < SynergyUnits.Count; i++)
 		{
 			var u = SynergyUnits[i];
 			if (u != null && GodotObject.IsInstanceValid(u) && !u.IsDead)
 			{
-				SpawnProjectile(u, target, sfx, sourceAttachment, targetAttachment, speed, arcHeight, scale, color, onHit, options);
+				SpawnProjectile(u, target, vfx, sourceAttachment, targetAttachment, speed, arcHeight, scale, color, onHit, options);
 			}
 		}
 	}
 
 	public void SpawnProjectilesToSynergy(
 		Node3D source,
-		string sfx,
+		string vfx,
 		string sourceAttachment = "weapon",
 		string targetAttachment = "chest",
 		float speed = 18.0f,
@@ -238,15 +238,15 @@ public sealed class SynergyContext
 		Vector3? scale = null,
 		Color? color = null,
 		Action<Node3D> onHit = null,
-		SfxOptions options = null)
+		VfxOptions options = null)
 	{
-		if (source == null || string.IsNullOrWhiteSpace(sfx)) return;
+		if (source == null || string.IsNullOrWhiteSpace(vfx)) return;
 		for (int i = 0; i < SynergyUnits.Count; i++)
 		{
 			var u = SynergyUnits[i];
 			if (u != null && GodotObject.IsInstanceValid(u) && !u.IsDead)
 			{
-				SpawnProjectile(source, u, sfx, sourceAttachment, targetAttachment, speed, arcHeight, scale, color, onHit, options);
+				SpawnProjectile(source, u, vfx, sourceAttachment, targetAttachment, speed, arcHeight, scale, color, onHit, options);
 			}
 		}
 	}
@@ -404,12 +404,13 @@ public static class SynergyEffects
 	private static readonly Dictionary<string, List<Action<SynergyContext, UnitBase>>> _enemyDeathHandlers = new(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, List<Action<SynergyContext, UnitBase, UnitBase, DamageType, float, bool, DamageSource>>> _damageDealtHandlers = new(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, List<Action<SynergyContext, UnitBase, UnitBase, DamageType, float, bool, DamageSource>>> _damageTakenHandlers = new(StringComparer.OrdinalIgnoreCase);
-	private static readonly Dictionary<string, List<(float threshold, Action<SynergyContext, UnitBase> handler)>> _healthThresholdHandlers = new(StringComparer.OrdinalIgnoreCase);
+	private static readonly Dictionary<string, List<(float threshold, string stackKey, Action<SynergyContext, UnitBase> handler)>> _healthThresholdHandlers = new(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, List<Action<SynergyContext, UnitBase, AbilityData, UnitBase, List<UnitBase>>>> _abilityCastHandlers = new(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, List<Action<SynergyContext, UnitBase, AbilityData, UnitBase, List<UnitBase>>>> _abilityCastFinishedHandlers = new(StringComparer.OrdinalIgnoreCase);
 	private static readonly Dictionary<string, List<Action<SynergyContext, UnitBase, UnitBase, bool>>> _takedownHandlers = new(StringComparer.OrdinalIgnoreCase);
 
 	private static readonly List<SynergyContext> _activeContexts = new();
+	private static readonly Dictionary<int, List<SynergyContext>> _activeContextsByBoard = new();
 	private static readonly List<PeriodicTicker> _activeTickers = new();
 	private static bool _eventsSubscribed;
 	private static bool _defaultsRegistered;
@@ -511,10 +512,11 @@ public static class SynergyEffects
 		string id = SynergyTable.NormalizeId(synergyId);
 		if (!_healthThresholdHandlers.TryGetValue(id, out var list))
 		{
-			list = new List<(float threshold, Action<SynergyContext, UnitBase> handler)>();
+			list = new List<(float threshold, string stackKey, Action<SynergyContext, UnitBase> handler)>();
 			_healthThresholdHandlers[id] = list;
 		}
-		list.Add((hpPercentThreshold, handler));
+		string stackKey = $"{id}_thresh_{hpPercentThreshold:F2}";
+		list.Add((hpPercentThreshold, stackKey, handler));
 	}
 
 	public static void RegisterOnAbilityCast(string synergyId, Action<SynergyContext, UnitBase, AbilityData, UnitBase, List<UnitBase>> handler)
@@ -614,7 +616,7 @@ public static class SynergyEffects
 	public static void DealTrueDamage(UnitBase source, UnitBase target, float amount)
 	{
 		if (target == null || !GodotObject.IsInstanceValid(target) || target.Stats == null || target.Stats.IsDead || amount <= 0f) return;
-		target.TakeDamage(amount, DamageType.TrueDamage, source, false, DamageSource.Ability);
+		target.TakeDamage(amount, DamageType.TrueDamage, source, false, DamageSource.Proc);
 	}
 
 	public static void ApplyStun(UnitBase target, float duration)
@@ -753,7 +755,7 @@ public static class SynergyEffects
 			{
 				var u = all[i];
 				if (u == null || !GodotObject.IsInstanceValid(u) || u.CurrentState != UnitState.OnField) continue;
-				if (u.Stats == null || u.Stats.IsDead || u.EffectivePlayerNumber != sourceUnit.EffectivePlayerNumber) continue;
+				if (u.Stats == null || u.Stats.IsDead || u.BoardId != sourceUnit.BoardId || u.EffectivePlayerNumber != sourceUnit.EffectivePlayerNumber) continue;
 				var hex = GetUnitHexCoord(u);
 				if (hex.X >= 0 && HexBattleGrid.HexDistance(center, hex) <= rangeHexes)
 				{
@@ -804,6 +806,11 @@ public static class SynergyEffects
 			}
 		}
 
+		foreach (int id in unit.Stats.items)
+		{
+			var item = GameDatabase.GetItem(id);
+			if (!string.IsNullOrWhiteSpace(item?.GrantsSynergy) && SynergyTable.NormalizeId(item.GrantsSynergy) == norm) return true;
+		}
 		return false;
 	}
 
@@ -879,6 +886,12 @@ public static class SynergyEffects
 
 				var ctx = new SynergyContext(playerId, status, synUnits, teamUnits, enemyUnits, boardId);
 				_activeContexts.Add(ctx);
+				if (!_activeContextsByBoard.TryGetValue(boardId, out var boardCtxList))
+				{
+					boardCtxList = new List<SynergyContext>();
+					_activeContextsByBoard[boardId] = boardCtxList;
+				}
+				boardCtxList.Add(ctx);
 
 				if (_combatStartHandlers.TryGetValue(id, out var starts))
 				{
@@ -941,6 +954,7 @@ public static class SynergyEffects
 	public static void OnCombatEnd()
 	{
 		_activeContexts.Clear();
+		_activeContextsByBoard.Clear();
 		_activeTickers.Clear();
 
 		if (_eventsSubscribed)
@@ -959,11 +973,11 @@ public static class SynergyEffects
 	private static void HandleUnitDeath(UnitBase deadUnit)
 	{
 		if (deadUnit == null || _activeContexts.Count == 0) return;
+		if (!_activeContextsByBoard.TryGetValue(deadUnit.BoardId, out var boardContexts) || boardContexts.Count == 0) return;
 
-		for (int i = 0; i < _activeContexts.Count; i++)
+		for (int i = 0; i < boardContexts.Count; i++)
 		{
-			var ctx = _activeContexts[i];
-			if (deadUnit.BoardId != ctx.BoardId) continue;
+			var ctx = boardContexts[i];
 			string id = ctx.SynergyId;
 			bool isAlly = (deadUnit.EffectivePlayerNumber == ctx.PlayerId);
 
@@ -996,9 +1010,21 @@ public static class SynergyEffects
 	{
 		if (_activeContexts.Count == 0) return;
 
-		for (int i = 0; i < _activeContexts.Count; i++)
+		IReadOnlyList<SynergyContext> contexts;
+		if (source != null && target != null && source.BoardId != target.BoardId)
 		{
-			var ctx = _activeContexts[i];
+			contexts = _activeContexts;
+		}
+		else
+		{
+			int boardId = target?.BoardId ?? source?.BoardId ?? 0;
+			if (!_activeContextsByBoard.TryGetValue(boardId, out var boardContexts) || boardContexts.Count == 0) return;
+			contexts = boardContexts;
+		}
+
+		for (int i = 0; i < contexts.Count; i++)
+		{
+			var ctx = contexts[i];
 			string id = ctx.SynergyId;
 
 			// Attacker side
@@ -1032,10 +1058,9 @@ public static class SynergyEffects
 					float hpRatio = (float)target.Stats.health_current / target.Stats.health_max;
 					for (int h = 0; h < threshList.Count; h++)
 					{
-						var (threshold, handler) = threshList[h];
+						var (threshold, stackKey, handler) = threshList[h];
 						if (hpRatio <= threshold)
 						{
-							string stackKey = $"{id}_thresh_{threshold:F2}";
 							if (!target.RoundStacks.ContainsKey(stackKey))
 							{
 								target.RoundStacks[stackKey] = 1f;
@@ -1052,11 +1077,12 @@ public static class SynergyEffects
 	private static void HandleAbilityCast(UnitBase source, AbilityData ability, UnitBase target, List<UnitBase> affected)
 	{
 		if (source == null || _activeContexts.Count == 0 || _abilityCastHandlers.Count == 0) return;
+		if (!_activeContextsByBoard.TryGetValue(source.BoardId, out var boardContexts) || boardContexts.Count == 0) return;
 
-		for (int i = 0; i < _activeContexts.Count; i++)
+		for (int i = 0; i < boardContexts.Count; i++)
 		{
-			var ctx = _activeContexts[i];
-			if (source.BoardId != ctx.BoardId || source.EffectivePlayerNumber != ctx.PlayerId) continue;
+			var ctx = boardContexts[i];
+			if (source.EffectivePlayerNumber != ctx.PlayerId) continue;
 
 			string id = ctx.SynergyId;
 			if (_abilityCastHandlers.TryGetValue(id, out var handlers))
@@ -1073,11 +1099,12 @@ public static class SynergyEffects
 	private static void HandleAbilityCastFinished(UnitBase source, AbilityData ability, UnitBase target, List<UnitBase> affected)
 	{
 		if (source == null || _activeContexts.Count == 0 || _abilityCastFinishedHandlers.Count == 0) return;
+		if (!_activeContextsByBoard.TryGetValue(source.BoardId, out var boardContexts) || boardContexts.Count == 0) return;
 
-		for (int i = 0; i < _activeContexts.Count; i++)
+		for (int i = 0; i < boardContexts.Count; i++)
 		{
-			var ctx = _activeContexts[i];
-			if (source.BoardId != ctx.BoardId || source.EffectivePlayerNumber != ctx.PlayerId) continue;
+			var ctx = boardContexts[i];
+			if (source.EffectivePlayerNumber != ctx.PlayerId) continue;
 
 			string id = ctx.SynergyId;
 			if (_abilityCastFinishedHandlers.TryGetValue(id, out var handlers))
@@ -1095,9 +1122,20 @@ public static class SynergyEffects
 	{
 		if (source == null || _activeContexts.Count == 0 || _takedownHandlers.Count == 0) return;
 
-		for (int i = 0; i < _activeContexts.Count; i++)
+		IReadOnlyList<SynergyContext> contexts;
+		if (victim != null && source.BoardId != victim.BoardId)
 		{
-			var ctx = _activeContexts[i];
+			contexts = _activeContexts;
+		}
+		else
+		{
+			if (!_activeContextsByBoard.TryGetValue(source.BoardId, out var boardContexts) || boardContexts.Count == 0) return;
+			contexts = boardContexts;
+		}
+
+		for (int i = 0; i < contexts.Count; i++)
+		{
+			var ctx = contexts[i];
 			if (source.BoardId != ctx.BoardId || source.EffectivePlayerNumber != ctx.PlayerId) continue;
 
 			string id = ctx.SynergyId;
@@ -1169,7 +1207,7 @@ public static class SynergyEffects
 		RegisterPeriodic("mage", 3.0f, ctx =>
 		{
 			ctx.RestoreSynergyMana(ctx.GetStat(1));
-			ctx.PlaySynergySfx("mana_gain", "origin", new SfxOptions
+			ctx.PlaySynergyVfx("mana_gain", "origin", new VfxOptions
 			{
 				Duration = 1f,
 				ScaleOnUnit = true,

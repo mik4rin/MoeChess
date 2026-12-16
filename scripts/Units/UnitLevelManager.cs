@@ -130,15 +130,13 @@ public partial class UnitLevelManager : RefCounted
 		var data = GameActions.ExtractPlacementDataFromUnit(anchor);
 		data.StarLevel++;
 		var owner = PlayerManager.Instance?.GetPlayer(anchor.OwningPlayerNumber);
-		var overflowItems = new List<int>();
+		var overflowItems = new List<(int Item, Vector3 Position)>();
+		var incomingItems = new List<(int Item, Vector3 Position)>();
 		for (int i = 1; i < CopiesPerUpgrade; i++)
 		{
 			var consumed = GameActions.ExtractPlacementDataFromUnit(candidates[i]);
 			foreach (int item in consumed.Items)
-			{
-				if (data.Items.Count < 3 && !data.Items.Contains(item)) data.Items.Add(item);
-				else overflowItems.Add(item);
-			}
+				incomingItems.Add((item, candidates[i].GlobalPosition));
 			foreach (var bonus in consumed.PermanentBonuses)
 				data.PermanentBonuses[bonus.Key] = data.PermanentBonuses.GetValueOrDefault(bonus.Key) + bonus.Value;
 			foreach (var source in consumed.KeyedPermanentBonuses)
@@ -153,6 +151,8 @@ public partial class UnitLevelManager : RefCounted
 			foreach (var stack in consumed.PersistentStacks)
 				data.PersistentStacks[stack.Key] = data.PersistentStacks.GetValueOrDefault(stack.Key) + stack.Value;
 		}
+
+		ItemEquipment.MergeStarUpItems(data.Items, incomingItems, overflowItems);
 
 		var inspect = sceneRoot.FindChild("UnitInspectUI", true, false) as UnitInspectCard;
 		bool wasInspected = false;

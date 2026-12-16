@@ -21,19 +21,19 @@ public partial class FrierenUnit : ChampionUnit
 		var target = ctx.TargetUnit;
 		if (target == null) return;
 
-		SFX.PlayOnUnit(caster, "circle_geometric", "weapon_tip", 1.2f, new SfxOptions
+		VFX.PlayOnUnit(caster, "circle_geometric", "weapon_tip", 1.2f, new VfxOptions
 		{
-			Route = SfxRoute.Aura,
+			Route = VfxRoute.Aura,
 			FacingDirection = (target.GlobalPosition - caster.GlobalPosition).Normalized(),
 			Scale = new Vector3(0.75f, 0.75f, 0.75f)
 		});
 
-		float baseDamage = UnitAbilities.GetDefinition(AbilityId)?.CalculateDamage(caster) ?? 0f;
+		float baseDamage = FrierenAbility.CalculateDamage(caster);
 		float bonusApDamage = caster.AP * 0.75f;
 
 		FireBeamStrike(
 			target: target,
-			sfx: "beam",
+			vfx: "beam",
 			delay: 0.45f,
 			duration: 0.7f,
 			sourceAttachment: "weapon_tip",
@@ -69,7 +69,7 @@ public class FrierenDefinition : UnitDefinition
 		AbilityId = FrierenAbility.AbilityId;
 		damage_point_ratio = 0.35f;
 		projectile_speed = 18.0f;
-		sfx_projectile = "proj_magic_sphere";
+		vfx_projectile = "proj_magic_sphere";
 
 		Animations = new UnitAnimations
 		{
@@ -109,6 +109,7 @@ public class FrierenAbility : UnitAbilityDefinition
 
 		// Replace {bonus_ap_dmg} and {bonus_damage_type}
 		return formatted
+			.Replace("{damage_type}", "[color=#77c4ff]magic damage[/color]")
 			.Replace("{base_damage}", $"[color=#77c4ff]{(int)baseDmg}[/color]")
 			.Replace("{apScale}", $"[color=#77c4ff]{apRatio * ap}[/color]")
 			.Replace("{bonus_ap_dmg}", $"[color=#77c4ff]{bonusDmg}[/color]")
@@ -117,7 +118,7 @@ public class FrierenAbility : UnitAbilityDefinition
 			.Replace("{bonus_dmg_ratio}", $"[color=#77c4ff]{bonusDmgRatio * 100}%[/color]");
 	}
 
-	public override float CalculateDamage(UnitBase caster)
+	public static float CalculateDamage(UnitBase caster)
 	{
 		int star = UnitBase.GetLevel(caster);
 
@@ -146,17 +147,9 @@ public class FrierenAbility : UnitAbilityDefinition
 		Id = AbilityId;
 		Name = "Zoltraak";
 		Description = "Frieren fires a beam to her target dealing {base_damage} + {apScale} {damage_type}.\n\nIf target's current HP is greater than 50%, Frieren deals {bonus_ap_dmg} bonus damage.\n\nBase Damage: {base_dmg}\nAP Ratio: {ap_ratio} of Ability Power\nBonus Damage: {bonus_dmg_ratio} of Ability Power";
-		TargetType = "targeted";
-		CanCrit = false;
+		RequiresTarget = true;
 		Range = 4.0f;
 		CastTime = 1.2f;
-		IsDamagingAbility = false;
-		DamageType = DamageType.Magical;
-		TargetLimit = 1;
-		
-		// SFX Configuration
 		Icon = "frieren.jpeg";
-		ImpactDelay = 0.55f;
-		ImpactTrigger = "projectile_hit";
 	}
 }

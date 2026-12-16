@@ -1,4 +1,5 @@
 using System;
+using MoeChess.Shards;
 using System.Collections.Generic;
 using Godot;
 
@@ -205,7 +206,23 @@ public bool RemoveProperty(string key, bool persistent = true)
 		private int _currentXp = 0;
 		public int CurrentXp { get => _currentXp; set => SetField(ref _currentXp, value); }
 		public int MaxXp => GetMaxXpForLevel(Level);
-		public int MaxFieldUnits => Level;
+		public int MaxFieldUnits => Level + GetTeamSizeBonus();
+
+		public int GetTeamSizeBonus()
+		{
+			int bonus = 0;
+			void AddItems(IEnumerable<int> ids)
+			{
+				if (ids == null) return;
+				foreach (int id in ids)
+					if (ItemCatalog.All.TryGetValue(id, out var item) && item.TeamSizeBonus > 0)
+						bonus += item.TeamSizeBonus;
+			}
+			AddItems(ItemInventory);
+			foreach (var unit in DeployedUnits) AddItems(unit.Items);
+			foreach (var unit in BenchUnits) AddItems(unit.Items);
+			return bonus;
+		}
 		private PlayerLifecycleState _state = PlayerLifecycleState.Planning;
 		public PlayerLifecycleState State { get => _state; set => SetField(ref _state, value); }
 		private int _streak = 0;
@@ -313,6 +330,10 @@ public bool RemoveProperty(string key, bool persistent = true)
 		public List<UnitPlacementData> DeployedUnits { get; set; } = new();
 		public List<UnitPlacementData> BenchUnits { get; set; } = new();
 		public List<int> ItemInventory { get; set; } = new();
+        public List<ShardInstance> Shards { get; set; } = new();
+        public bool HasShardFamily(string familyId) => !string.IsNullOrEmpty(familyId) && Shards.Exists(s => string.Equals(s.Definition?.FamilyId, familyId, StringComparison.OrdinalIgnoreCase));
+        public bool HasShard(string shardId) => !string.IsNullOrEmpty(shardId) && Shards.Exists(s => string.Equals(s.ShardId, shardId, StringComparison.OrdinalIgnoreCase));
+        public ShardInstance GetShard(string shardId) => string.IsNullOrEmpty(shardId) ? null : Shards.Find(s => string.Equals(s.ShardId, shardId, StringComparison.OrdinalIgnoreCase));
 
 		public List<UnitPlacementData> SnapshotDeployedUnits { get; set; } = null;
 		public List<UnitPlacementData> SnapshotBenchUnits { get; set; } = null;
@@ -381,6 +402,7 @@ public bool RemoveProperty(string key, bool persistent = true)
 		public PlayerData SetRotation(Vector3 rotation) { AvatarRotation = rotation; return this; }
 		public PlayerData Deploy(int unitId, string name, int star, int row, int col, params int[] items)
 		{
+			if (string.IsNullOrWhiteSpace(name)) name = GameDatabase.GetUnitById(unitId)?.Name ?? "";
 			DeployedUnits.Add(new UnitPlacementData { UnitId = unitId, UnitName = name, StarLevel = star, HexRow = row, HexCol = col, Items = new List<int>(items) });
 			return this;
 		}
@@ -411,7 +433,7 @@ public bool RemoveProperty(string key, bool persistent = true)
 				Deploy(unitId, unitName, star, row, col);
 			}
 
-			if (Level < DeployedUnits.Count)
+			if (MaxFieldUnits < DeployedUnits.Count)
 				Level = DeployedUnits.Count;
 
 			return this;
@@ -431,6 +453,7 @@ public bool RemoveProperty(string key, bool persistent = true)
 		}
 		public PlayerData Bench(int unitId, string name, int star, int slot, params int[] items)
 		{
+			if (string.IsNullOrWhiteSpace(name)) name = GameDatabase.GetUnitById(unitId)?.Name ?? "";
 			BenchUnits.Add(new UnitPlacementData { UnitId = unitId, UnitName = name, StarLevel = star, BenchSlot = slot, Items = new List<int>(items) });
 			return this;
 		}
@@ -445,13 +468,12 @@ public bool RemoveProperty(string key, bool persistent = true)
 					.SetBoard(BoardScenes.MatrixVoid)
 					.SetAvatar
 					(
-						"res://scenes/player_kotori.tscn", 
-						modelScale: 0.016f, 
-						rotation: new Vector3(0, 90, 0)
+						"res://assets/characters/player_odette/player_odette.tscn",
+						modelScale: 0.016f
 					)
-					.Deploy(9, "", 2, 3, 0)
-					.Deploy(8, "", 2, 3, 1)
-					.Deploy(7, "", 2, 3, 2),
+					.Deploy(9, "Misaka", 2, 3, 0)
+					.Deploy(8, "Takamiya Mio", 2, 3, 1)
+					.Deploy(7, "Tohka", 2, 3, 2),
 
 				// Player 2: Gwen
 				new PlayerData { Id = 2, Name = "Gwen", Health = 92, Gold = 44, Level = 6, Streak = 3, ColorTheme = new Color(0.6f, 0.5f, 1.0f), StrategyBio = "Knight & Hero Iron Wall" }

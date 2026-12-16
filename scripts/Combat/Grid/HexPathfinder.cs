@@ -23,7 +23,7 @@ public class HexPathfinder
 	}
 
 	// Zero-alloc A* on 8x9 hex grid respecting occupancy and reservations.
-	public bool FindPathToRangeInternal(Vector2I start, Vector2I targetCoord, int attackRange, UnitBase unit, List<Vector2I> outPath, Func<Vector2I, bool> customIsBlocked = null, bool ignoreMoveSurcharge = false)
+	public bool FindPathToRangeInternal(Vector2I start, Vector2I targetCoord, int attackRange, UnitBase unit, List<Vector2I> outPath, Func<Vector2I, bool> customIsBlocked = null, bool ignoreMoveSurcharge = false, bool ignoreAllies = false)
 	{
 		if (outPath == null) return false;
 		outPath.Clear();
@@ -44,7 +44,7 @@ public class HexPathfinder
 
 		// 1. Check learned path cache (disabled in networked play)
 		bool isNetworked = MoeChess.Network.NetworkManager.Instance?.IsConnectedToGame ?? false;
-		if (!isNetworked && customIsBlocked == null && PathLearningDatabase.Instance.TryGetLearnedPath(start, targetCoord, attackRange, bid, _table, outPath))
+		if (!isNetworked && customIsBlocked == null && !ignoreAllies && PathLearningDatabase.Instance.TryGetLearnedPath(start, targetCoord, attackRange, bid, _table, outPath))
 		{
 			return true;
 		}
@@ -52,11 +52,13 @@ public class HexPathfinder
 		var occ = _table.GetOccupancy(bid);
 		var res = _table.GetReservations(bid);
 
-		Span<float> gScore = stackalloc float[HexMath.TotalRows * HexMath.TotalCols];
-		Span<float> fScore = stackalloc float[HexMath.TotalRows * HexMath.TotalCols];
-		Span<int> parent = stackalloc int[HexMath.TotalRows * HexMath.TotalCols];
-		Span<bool> closed = stackalloc bool[HexMath.TotalRows * HexMath.TotalCols];
-		Span<int> openHeap = stackalloc int[HexMath.TotalRows * HexMath.TotalCols];
+		const int totalCells = HexMath.TotalRows * HexMath.TotalCols;
+		Span<float> gScore = stackalloc float[totalCells];
+		Span<float> fScore = stackalloc float[totalCells];
+		Span<int> parent = stackalloc int[totalCells];
+		Span<bool> closed = stackalloc bool[totalCells];
+		Span<byte> cellState = stackalloc byte[totalCells]; // 0=uncached, 1=free, 2=moving_ally, 3=blocked
+		Span<int> openHeap = stackalloc int[totalCells];
 		Span<Vector2I> sortedNeighbors = stackalloc Vector2I[6];
 		int heapSize = 0;
 
@@ -64,6 +66,7 @@ public class HexPathfinder
 		fScore.Fill(float.MaxValue);
 		parent.Fill(-1);
 		closed.Fill(false);
+		cellState.Clear();
 
 		gScore[startIdx] = 0f;
 		int initDist = HexMath._distMatrix[startIdx, targetIdx];
@@ -196,21 +199,32 @@ public class HexPathfinder
 				int nIdx = nb.X * HexMath.TotalCols + nb.Y;
 
 				if (closed[nIdx]) continue;
-				if (customIsBlocked != null ? customIsBlocked(nb) : IsBlockedByDefault(nb, occ, res, bid, unit)) continue;
 
-				int nextD = HexMath._distMatrix[nIdx, targetIdx];
-
-				// Base step cost 1.0, plus surcharge for stepping onto a moving ally
 				float stepCost = CombatTuning.PathStepCost;
-				if (unit != null && !ignoreMoveSurcharge)
+				if (customIsBlocked != null)
 				{
-					var nbUnit = occ[nb.X, nb.Y] ?? (bid == 1 ? _table.LegacyOccupancy[nb.X, nb.Y] : null);
-					if (nbUnit != null && nbUnit != unit && GodotObject.IsInstanceValid(nbUnit) && !nbUnit.Stats.IsDead && nbUnit.CurrentState == UnitState.OnField
-						&& nbUnit.CombatAI != null && nbUnit.CombatAI.IsMovingStep)
+					if (customIsBlocked(nb)) continue;
+					if (unit != null && !ignoreMoveSurcharge)
+					{
+						var nbUnit = occ[nb.X, nb.Y] ?? (bid == 1 ? _table.LegacyOccupancy[nb.X, nb.Y] : null);
+						if (nbUnit != null && nbUnit != unit && GodotObject.IsInstanceValid(nbUnit) && !nbUnit.Stats.IsDead && nbUnit.CurrentState == UnitState.OnField
+							&& nbUnit.CombatAI != null && nbUnit.CombatAI.IsMovingStep)
+						{
+							stepCost += CombatTuning.PathAllySurcharge;
+						}
+					}
+				}
+				else
+				{
+					byte state = cellState[nIdx] != 0 ? cellState[nIdx] : EvaluateCellState(nb, nIdx, cellState, occ, res, bid, unit, ignoreAllies);
+					if (state == 3) continue;
+					if (state == 2 && !ignoreMoveSurcharge)
 					{
 						stepCost += CombatTuning.PathAllySurcharge;
 					}
 				}
+
+				int nextD = HexMath._distMatrix[nIdx, targetIdx];
 
 				float tentativeG = gScore[currentIdx] + stepCost;
 				if (tentativeG > maxAllowedG) continue;
@@ -259,7 +273,7 @@ public class HexPathfinder
 			outPath.Add(new Vector2I(idx / HexMath.TotalCols, idx % HexMath.TotalCols));
 		}
 
-		if (!isNetworked && outPath.Count > 0 && (goalIdx >= 0 || behindGoalIdx >= 0) && customIsBlocked == null)
+		if (!isNetworked && outPath.Count > 0 && (goalIdx >= 0 || behindGoalIdx >= 0) && customIsBlocked == null && !ignoreAllies)
 		{
 			PathLearningDatabase.Instance.RecordLearnedPath(start, targetCoord, attackRange, bid, _table, outPath);
 		}
@@ -267,21 +281,169 @@ public class HexPathfinder
 		return true;
 	}
 
-	// Default cell predicate: no delegate allocation on the hot path
-	private bool IsBlockedByDefault(Vector2I hex, UnitBase[,] occ, UnitBase[,] res, int bid, UnitBase unit)
+	// Single-source 72-cell Dijkstra reachability map (reuses cellState cache across both passes).
+	public void ComputeReachableCosts(Vector2I start, UnitBase unit, Span<float> minCostAny, Span<float> minCostFreeFirst)
 	{
-		if (!HexMath.IsInBounds(hex)) return true;
-		var u = occ[hex.X, hex.Y] ?? (bid == 1 ? _table.LegacyOccupancy[hex.X, hex.Y] : null);
-		if (u != null && u != unit && GodotObject.IsInstanceValid(u) && !u.Stats.IsDead && u.CurrentState == UnitState.OnField)
+		const int totalCells = HexMath.TotalRows * HexMath.TotalCols;
+		minCostAny.Fill(float.MaxValue);
+		minCostFreeFirst.Fill(float.MaxValue);
+
+		if (!HexMath.IsInBounds(start)) return;
+
+		int startIdx = start.X * HexMath.TotalCols + start.Y;
+		minCostAny[startIdx] = 0f;
+		minCostFreeFirst[startIdx] = 0f;
+
+		int bid = unit != null && unit.BoardId > 0 ? unit.BoardId : 1;
+		var occ = _table.GetOccupancy(bid);
+		var res = _table.GetReservations(bid);
+
+		Span<byte> cellState = stackalloc byte[totalCells];
+		cellState.Clear();
+
+		var neighborTable = (unit == null || !unit.IsEnemyUnit) ? HexMath._cachedNeighborsNorth : HexMath._cachedNeighborsSouth;
+
+		RunDijkstraPass(startIdx, unit, occ, res, bid, cellState, neighborTable, requireFreeFirstStep: false, minCostAny);
+		RunDijkstraPass(startIdx, unit, occ, res, bid, cellState, neighborTable, requireFreeFirstStep: true, minCostFreeFirst);
+	}
+
+	private void RunDijkstraPass(
+		int startIdx,
+		UnitBase unit,
+		UnitBase[,] occ,
+		UnitBase[,] res,
+		int bid,
+		Span<byte> cellState,
+		List<Vector2I>[] neighborTable,
+		bool requireFreeFirstStep,
+		Span<float> dist)
+	{
+		const int totalCells = HexMath.TotalRows * HexMath.TotalCols;
+		Span<int> heap = stackalloc int[totalCells];
+		Span<int> heapPos = stackalloc int[totalCells];
+		Span<bool> visited = stackalloc bool[totalCells];
+		heapPos.Fill(-1);
+		visited.Clear();
+
+		int heapSize = 1;
+		heap[0] = startIdx;
+		heapPos[startIdx] = 0;
+
+		while (heapSize > 0)
 		{
-			// Moving ally hex is passable at +1 cost; enemies/stationary stay blocked
-			bool isFriendlyMoving = unit != null && u.CombatAI != null && u.CombatAI.IsMovingStep && u.IsEnemyUnit == unit.IsEnemyUnit;
-			if (!isFriendlyMoving) return true;
+			int curIdx = heap[0];
+			heapPos[curIdx] = -1;
+			heapSize--;
+			if (heapSize > 0)
+			{
+				int last = heap[heapSize];
+				heap[0] = last;
+				heapPos[last] = 0;
+				int ci = 0;
+				while (true)
+				{
+					int left = (ci << 1) + 1;
+					int right = left + 1;
+					if (left >= heapSize) break;
+					int best = (right < heapSize && dist[heap[right]] < dist[heap[left]]) ? right : left;
+					if (dist[heap[best]] >= dist[heap[ci]]) break;
+					int tmp = heap[ci]; heap[ci] = heap[best]; heap[best] = tmp;
+					heapPos[heap[ci]] = ci;
+					heapPos[heap[best]] = best;
+					ci = best;
+				}
+			}
+
+			if (visited[curIdx]) continue;
+			visited[curIdx] = true;
+
+			float curDist = dist[curIdx];
+			var neighbors = neighborTable[curIdx];
+			int nCt = neighbors.Count;
+			for (int i = 0; i < nCt; i++)
+			{
+				var nb = neighbors[i];
+				int nIdx = nb.X * HexMath.TotalCols + nb.Y;
+				if (visited[nIdx]) continue;
+
+				byte state = cellState[nIdx] != 0 ? cellState[nIdx] : EvaluateCellState(nb, nIdx, cellState, occ, res, bid, unit, ignoreAllies: false);
+				if (state == 3) continue;
+				if (requireFreeFirstStep && curIdx == startIdx && state != 1) continue;
+
+				float stepCost = CombatTuning.PathStepCost + (state == 2 && unit != null ? CombatTuning.PathAllySurcharge : 0f);
+				float nextDist = curDist + stepCost;
+				if (nextDist < dist[nIdx])
+				{
+					dist[nIdx] = nextDist;
+					int pos = heapPos[nIdx];
+					if (pos < 0)
+					{
+						pos = heapSize++;
+						heap[pos] = nIdx;
+						heapPos[nIdx] = pos;
+					}
+					while (pos > 0)
+					{
+						int p = (pos - 1) >> 1;
+						if (dist[heap[pos]] >= dist[heap[p]]) break;
+						int tmp = heap[pos]; heap[pos] = heap[p]; heap[p] = tmp;
+						heapPos[heap[pos]] = pos;
+						heapPos[heap[p]] = p;
+						pos = p;
+					}
+				}
+			}
 		}
-		var r = res[hex.X, hex.Y] ?? (bid == 1 ? _table.LegacyReservations[hex.X, hex.Y] : null);
-		if (r != null && r != unit && GodotObject.IsInstanceValid(r) && !r.Stats.IsDead && r.CurrentState == UnitState.OnField)
-			return true;
-		return false;
+	}
+
+	// Evaluates cell passability once per search: 1=free, 2=moving_ally, 3=blocked.
+	private byte EvaluateCellState(Vector2I hex, int idx, Span<byte> cellState, UnitBase[,] occ, UnitBase[,] res, int bid, UnitBase unit, bool ignoreAllies)
+	{
+		if (!HexMath.IsInBounds(hex))
+		{
+			cellState[idx] = 3;
+			return 3;
+		}
+
+		byte state = 1;
+		if (ignoreAllies)
+		{
+			bool moverIsEnemy = unit != null && unit.IsEnemyUnit;
+			var blocker = occ[hex.X, hex.Y] ?? (bid == 1 ? _table.LegacyOccupancy[hex.X, hex.Y] : null);
+			if (blocker != null && blocker != unit && GodotObject.IsInstanceValid(blocker) && !blocker.Stats.IsDead && blocker.CurrentState == UnitState.OnField && blocker.IsEnemyUnit != moverIsEnemy)
+			{
+				state = 3;
+			}
+			else
+			{
+				var reserver = res[hex.X, hex.Y] ?? (bid == 1 ? _table.LegacyReservations[hex.X, hex.Y] : null);
+				if (reserver != null && reserver != unit && GodotObject.IsInstanceValid(reserver) && !reserver.Stats.IsDead && reserver.CurrentState == UnitState.OnField)
+				{
+					state = 3;
+				}
+			}
+		}
+		else
+		{
+			var u = occ[hex.X, hex.Y] ?? (bid == 1 ? _table.LegacyOccupancy[hex.X, hex.Y] : null);
+			if (u != null && u != unit && GodotObject.IsInstanceValid(u) && !u.Stats.IsDead && u.CurrentState == UnitState.OnField)
+			{
+				bool isFriendlyMoving = unit != null && u.CombatAI != null && u.CombatAI.IsMovingStep && u.IsEnemyUnit == unit.IsEnemyUnit;
+				state = isFriendlyMoving ? (byte)2 : (byte)3;
+			}
+
+			if (state != 3)
+			{
+				var r = res[hex.X, hex.Y] ?? (bid == 1 ? _table.LegacyReservations[hex.X, hex.Y] : null);
+				if (r != null && r != unit && GodotObject.IsInstanceValid(r) && !r.Stats.IsDead && r.CurrentState == UnitState.OnField)
+				{
+					state = 3;
+				}
+			}
+		}
+
+		cellState[idx] = state;
+		return state;
 	}
 }
 

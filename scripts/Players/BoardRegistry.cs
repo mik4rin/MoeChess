@@ -59,7 +59,7 @@ namespace MoeChess.Players
 
 			void AddIfAvailable(BoardDefinition def)
 			{
-				if (!string.IsNullOrEmpty(def.ScenePath) && !ResourceLoader.Exists(def.ScenePath))
+				if (!string.IsNullOrEmpty(def.ScenePath) && !MoeChess.Common.ResourceCache.Exists(def.ScenePath))
 					return;
 				if (seenPaths.Add(def.ScenePath))
 					_boards.Add(def);

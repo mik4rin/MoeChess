@@ -237,7 +237,9 @@ public partial class HexBattleGrid : Node
 		return facingNorth ? _cachedNeighborsGodotNorth[idx] : _cachedNeighborsGodotSouth[idx];
 	}
 
-	public bool FindPathToRangeInternal(Vector2I start, Vector2I targetCoord, int attackRange, UnitBase unit, List<Vector2I> outPath, Func<Vector2I, bool> customIsBlocked = null, bool ignoreMoveSurcharge = false) => _pathfinder.FindPathToRangeInternal(start, targetCoord, attackRange, unit, outPath, customIsBlocked, ignoreMoveSurcharge);
+	public bool FindPathToRangeInternal(Vector2I start, Vector2I targetCoord, int attackRange, UnitBase unit, List<Vector2I> outPath, Func<Vector2I, bool> customIsBlocked = null, bool ignoreMoveSurcharge = false, bool ignoreAllies = false) => _pathfinder.FindPathToRangeInternal(start, targetCoord, attackRange, unit, outPath, customIsBlocked, ignoreMoveSurcharge, ignoreAllies);
+
+	public void ComputeReachableCosts(Vector2I start, UnitBase unit, Span<float> minCostAny, Span<float> minCostFreeFirst) => _pathfinder.ComputeReachableCosts(start, unit, minCostAny, minCostFreeFirst);
 
 	public List<Vector2I> FindPath(Vector2I start, Vector2I goal, Func<Vector2I, bool> isBlocked)
 	{

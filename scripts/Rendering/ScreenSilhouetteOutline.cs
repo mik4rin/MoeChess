@@ -1,11 +1,14 @@
 using System.Collections.Generic;
 using Godot;
+using MoeChess.Settings;
 
 // Screen-space outer silhouette renderer via an isolated Layer 19 mask.
 public partial class ScreenSilhouetteOutline : CanvasLayer
 {
 	public const uint SilhouetteLayerBit = 1u << 18; // Visual Layer 19 (Layer 20 is DragSubViewport)
 	private const string ShaderPath = "res://shaders/screen_silhouette_outline.gdshader";
+	private const float MaskResolutionScale = 1f;
+	private const float ReferenceCameraDistance = 27.5f;
 
 	public static ScreenSilhouetteOutline Instance { get; private set; }
 
@@ -19,6 +22,7 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 	private readonly List<MeshInstance3D> _taggedMeshes = new();
 	private Color _currentColor = new Color(1.0f, 0.84f, 0.18f, 1.0f);
 	private float _currentWidthPx = 1.15f;
+	private float _lastAppliedWidthPx = -1f;
 	private bool _isDragPriority;
 	private bool _aboveHudPriority;
 	private const int DragOutlineCanvasLayer = 24; // Below drag overlay (25), above HUD
@@ -119,11 +123,12 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 		_maskViewport = new SubViewport
 		{
 			Name = "SilhouetteMaskViewport",
+			Size = new Vector2I(64, 64),
 			TransparentBg = true,
 			HandleInputLocally = false,
 			OwnWorld3D = false,
 			Msaa2D = Viewport.Msaa.Disabled,
-			Msaa3D = Viewport.Msaa.Msaa4X,
+			Msaa3D = ResolveMaskMsaa3D(GetViewport()),
 			ScreenSpaceAA = Viewport.ScreenSpaceAAEnum.Disabled,
 			UseTaa = false,
 			UseDebanding = false,
@@ -150,7 +155,7 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 		var shader = ResourceLoader.Load<Shader>(ShaderPath);
 		_outlineMat = new ShaderMaterial { Shader = shader };
 		_outlineMat.SetShaderParameter("outline_color", _currentColor);
-		_outlineMat.SetShaderParameter("outline_width_px", _currentWidthPx);
+		_outlineMat.SetShaderParameter("outline_width_px", _currentWidthPx * MaskResolutionScale);
 		_outlineMat.SetShaderParameter("alpha_threshold", 0.08f);
 
 		_outlineRect = new TextureRect
@@ -166,6 +171,7 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 		AddChild(_outlineRect);
 
 		ExcludeMaskLayerFromMainLight();
+		if (SettingsManager.Instance != null) SettingsManager.Instance.SettingsChanged += SyncMaskQuality;
 
 		if (_activeUnit != null && GodotObject.IsInstanceValid(_activeUnit))
 		{
@@ -203,7 +209,8 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 		}
 
 		_currentColor = color;
-		_currentWidthPx = Mathf.Clamp(widthPx, 0.65f, 6.0f);
+		_currentWidthPx = Mathf.Clamp(widthPx, 0.1f, 6.0f);
+		_lastAppliedWidthPx = -1f;
 		_isDragPriority = isDragged;
 		if (!isDragged)
 		{
@@ -213,7 +220,6 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 		if (_outlineMat != null)
 		{
 			_outlineMat.SetShaderParameter("outline_color", _currentColor);
-			_outlineMat.SetShaderParameter("outline_width_px", _currentWidthPx);
 		}
 
 		// Raise above in-game HUD while dragging (below modals)
@@ -223,6 +229,7 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 
 		if (_maskViewport != null && GodotObject.IsInstanceValid(_maskViewport))
 		{
+			SyncMaskQuality();
 			SyncViewportAndCamera();
 			_maskViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Always;
 		}
@@ -275,6 +282,29 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 		SetProcess(false);
 	}
 
+	private static Viewport.Msaa ResolveMaskMsaa3D(Viewport mainVp)
+	{
+		var settings = SettingsManager.Instance?.Current;
+		if (settings != null)
+		{
+			return settings.Msaa3D switch
+			{
+				MsaaSetting.Msaa2x => Viewport.Msaa.Msaa2X,
+				MsaaSetting.Msaa4x => Viewport.Msaa.Msaa4X,
+				MsaaSetting.Msaa8x => Viewport.Msaa.Msaa8X,
+				_ => Viewport.Msaa.Disabled
+			};
+		}
+		return GodotObject.IsInstanceValid(mainVp) ? mainVp.Msaa3D : Viewport.Msaa.Disabled;
+	}
+
+	private void SyncMaskQuality()
+	{
+		if (!GodotObject.IsInstanceValid(_maskViewport)) return;
+		Viewport.Msaa target = ResolveMaskMsaa3D(GetViewport());
+		if (_maskViewport.Msaa3D != target) _maskViewport.Msaa3D = target;
+	}
+
 	private void SyncViewportAndCamera()
 	{
 		var mainVp = GetViewport();
@@ -287,8 +317,8 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 
 		Vector2 visSize = mainVp.GetVisibleRect().Size;
 		Vector2I targetSize = new Vector2I(
-			Mathf.Max(64, Mathf.RoundToInt(visSize.X)),
-			Mathf.Max(64, Mathf.RoundToInt(visSize.Y)));
+			Mathf.Max(64, Mathf.RoundToInt(visSize.X * MaskResolutionScale)),
+			Mathf.Max(64, Mathf.RoundToInt(visSize.Y * MaskResolutionScale)));
 		if (_maskViewport.Size != targetSize)
 		{
 			_maskViewport.Size = targetSize;
@@ -297,6 +327,17 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 		var mainCam = mainVp.GetCamera3D();
 		if (mainCam != null && GodotObject.IsInstanceValid(mainCam))
 		{
+			if (GodotObject.IsInstanceValid(_activeUnit) && _outlineMat != null)
+			{
+				float distance = mainCam.GlobalPosition.DistanceTo(_activeUnit.GlobalPosition);
+				float zoomScale = Mathf.Clamp(Mathf.Sqrt(ReferenceCameraDistance / Mathf.Max(3.5f, distance)), 0.8f, 2f);
+				float effectiveWidth = Mathf.Clamp(_currentWidthPx * zoomScale * MaskResolutionScale, 0.25f, 6f);
+				if (Mathf.Abs(_lastAppliedWidthPx - effectiveWidth) > 0.005f)
+				{
+					_outlineMat.SetShaderParameter("outline_width_px", effectiveWidth);
+					_lastAppliedWidthPx = effectiveWidth;
+				}
+			}
 			if ((mainCam.CullMask & SilhouetteLayerBit) != 0)
 			{
 				mainCam.CullMask &= ~SilhouetteLayerBit;
@@ -325,6 +366,7 @@ public partial class ScreenSilhouetteOutline : CanvasLayer
 
 	public override void _ExitTree()
 	{
+		if (SettingsManager.Instance != null) SettingsManager.Instance.SettingsChanged -= SyncMaskQuality;
 		ClearInternal();
 		if (Instance == this) Instance = null;
 		base._ExitTree();
